@@ -18,3 +18,6 @@ docs/RECON.md
 docs/original_hashes.txt
 docs/screens/
 docs/HANDOFF.md
+
+# analysis helper with local paths
+tools/rx.py
