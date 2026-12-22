@@ -1,0 +1,20 @@
+# build output
+out/
+
+# game files: never part of the repository (copyright Funatics / Daedalic)
+testgame/
+reference/
+
+# downloads and local tooling
+tools/dl/
+tools/.venv/
+__pycache__/
+*.pyc
+
+# working notes and development material: stay local, never in the public repo
+STAND.md
+docs/NOTES.md
+docs/RECON.md
+docs/original_hashes.txt
+docs/screens/
+docs/HANDOFF.md
