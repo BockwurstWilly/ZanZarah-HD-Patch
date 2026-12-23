@@ -1,0 +1,19 @@
+LIBRARY version
+EXPORTS
+  GetFileVersionInfoA=fw0
+  GetFileVersionInfoByHandle=fw1
+  GetFileVersionInfoExA=fw2
+  GetFileVersionInfoExW=fw3
+  GetFileVersionInfoSizeA=fw4
+  GetFileVersionInfoSizeExA=fw5
+  GetFileVersionInfoSizeExW=fw6
+  GetFileVersionInfoSizeW=fw7
+  GetFileVersionInfoW=fw8
+  VerFindFileA=fw9
+  VerFindFileW=fw10
+  VerInstallFileA=fw11
+  VerInstallFileW=fw12
+  VerLanguageNameA=fw13
+  VerLanguageNameW=fw14
+  VerQueryValueA=fw15
+  VerQueryValueW=fw16
