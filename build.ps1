@@ -1,4 +1,4 @@
-# Builds the ZanZarah HD Patch. Output so far: out\version.dll (in-memory patch, MSVC x86, static runtime).
+# Builds the ZanZarah HD Patch: out\version.dll (in-memory patch, MSVC x86, static runtime), the sound files, launcher and setup.
 $ErrorActionPreference = 'Stop'
 $src = Join-Path $PSScriptRoot 'src'
 $out = Join-Path $PSScriptRoot 'out'
@@ -25,3 +25,5 @@ foreach ($f in $hash.Keys) {
 Copy-Item "$PSScriptRoot\payload\game\ZanZarahHD\*.ini" $snd
 Copy-Item "$dsoal\Documentation\*License*.txt", "$dsoal\Documentation\*-Version.txt" "$snd\Licenses"
 Get-ChildItem $snd -File | Select-Object Name, Length
+
+& "$PSScriptRoot\build-apps.ps1"

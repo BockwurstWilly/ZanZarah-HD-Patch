@@ -141,10 +141,9 @@ namespace ZanZarahHD
         // The caller closes the launcher right after. Shortcuts the player deleted stay away.
         public static void StartSetup(string setup, Settings s, string lang)
         {
-            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), menu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
             var args = "/install /silent /restart /waitpid=" + Process.GetCurrentProcess().Id + " /dir=\"" + s.Game.TrimEnd('\\') + "\" /lang=" + lang;
-            if (!AnyLink(desktop, s.Game)) args += " /nodesktop";
-            if (!AnyLink(menu, s.Game)) args += " /nostartmenu";
+            if (!Links.Has(Links.Desktop, s.Game)) args += " /nodesktop";
+            if (!Links.Has(Links.Menu, s.Game)) args += " /nostartmenu";
             Process.Start(new ProcessStartInfo(setup, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(setup) });
         }
 
@@ -161,38 +160,6 @@ namespace ZanZarahHD
                 File.WriteAllText(log, "setup started: " + u.Tag); return 0;
             }
             catch (Exception e) { try { File.WriteAllText(log, "error: " + e.Message); } catch (Exception) { } return 1; }
-        }
-
-        static bool AnyLink(string folder, string dir)
-        {
-            try { foreach (var f in Directory.GetFiles(folder, "*ZanZarah*.lnk", SearchOption.AllDirectories)) if (PointsInto(f, dir)) return true; }
-            catch (Exception) { }
-            return false;
-        }
-
-        static bool PointsInto(string lnk, string dir)
-        {
-            if (!File.Exists(lnk))
-                return false;
-            dynamic shell = null;
-            try
-            {
-                shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                dynamic sc = shell.CreateShortcut(lnk);
-                string target = sc.TargetPath;
-                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sc);
-                var root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
-                return !string.IsNullOrEmpty(target) && Path.GetFullPath(target).StartsWith(root, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-            finally
-            {
-                if (shell != null)
-                    System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
-            }
         }
     }
 }

@@ -133,6 +133,7 @@ namespace ZanZarahHD
     sealed class Settings
     {
         public const string SteamId = "384570";
+        public const string Original = "game.cfg.original";      // in PatchFolder: the file before the first change, put back by the uninstaller
         public readonly string Game;
         public string IniPath { get { return Path.Combine(Game, @"System\ZanZarahHD.ini"); } }
         public string CfgPath { get { return Path.Combine(Game, @"Configs\game.cfg"); } }
@@ -224,7 +225,7 @@ namespace ZanZarahHD
                 if (!Equal(before, c.ToArray()))
                 {
                     Directory.CreateDirectory(PatchFolder);
-                    c.Save(CfgPath, Path.Combine(PatchFolder, "game.cfg.before"));
+                    c.Save(CfgPath, Path.Combine(PatchFolder, Original));
                 }
             }
             i.Save();

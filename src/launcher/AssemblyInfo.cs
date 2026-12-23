@@ -4,5 +4,5 @@ using System.Reflection;
 [assembly: AssemblyProduct("ZanZarah HD Patch")]
 [assembly: AssemblyCompany("BockwurstWilly")]
 [assembly: AssemblyCopyright("BockwurstWilly")]
-[assembly: AssemblyVersion("0.5.4.0")]
-[assembly: AssemblyFileVersion("0.5.4.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyFileVersion("0.6.0.0")]

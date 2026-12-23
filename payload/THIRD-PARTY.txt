@@ -1,0 +1,23 @@
+﻿ZanZarah HD Patch - Drittanbieter-Komponenten / third-party components
+======================================================================
+
+DSOAL r699 (commit 7ce0fbd4a2f40a8417af0a1e418b44e0c29c7bdf)  (System\ZanZarahHD\dsound.dll)
+  (c) Chris Robinson and contributors - GNU Lesser General Public License 2.1 (DSOAL-License.txt)
+  with {fmt}, (c) Victor Zverovich and contributors - MIT License (DSOAL-License_fmt.txt)
+  Source code: https://github.com/kcat/dsoal
+
+OpenAL Soft r11245 (commit a4e571f67b1a0315d31585aea88609260d7402ab)  (System\ZanZarahHD\dsoal-aldrv.dll)
+  (c) Chris Robinson and contributors - GNU Library General Public License 2 (OpenALSoft-License.txt),
+  parts under BSD 3-Clause, Apache 2.0 and the PFFFT license (OpenALSoft-License_*.txt)
+  Source code: https://github.com/kcat/openal-soft
+
+Both files are unmodified builds from the DSOAL project. They stay separate files next to the game: you may replace them
+with your own builds of the same name.
+
+ZanZarah HD Patch  (version.dll, ZanZarahHD.exe, ZanZarahHD_Setup.exe)
+  (c) 2026 BockwurstWilly (https://github.com/BockwurstWilly) - PolyForm Noncommercial License 1.0.0
+  (HD-Patch-License.txt): free to use, share and change, not for commercial use; keep the credit.
+
+Not included: any file of the game. The pictures in the launcher and the setup are read from the installed game.
+
+ZanZarah: The Hidden Portal (c) 2002 Funatics Development GmbH. This patch is an unofficial fan project.

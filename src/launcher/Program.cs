@@ -7,32 +7,16 @@ using System.Windows.Forms;
 
 namespace ZanZarahHD
 {
-    static class T
-    {
-        public static bool German = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de";
-        public static string S(string de, string en) { return German ? de : en; }
-    }
-
     static class Program
     {
         public static readonly string Version = typeof(Program).Assembly.GetName().Version.ToString(3);
-
-        static string Arg(string[] args, string name)
-        {
-            foreach (var a in args)
-            {
-                if (string.Equals(a, "/" + name, StringComparison.OrdinalIgnoreCase)) return "";
-                if (a.StartsWith("/" + name + "=", StringComparison.OrdinalIgnoreCase)) return a.Substring(name.Length + 2).Trim('"');
-            }
-            return null;
-        }
 
         [STAThread]
         static int Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            string dir = Arg(args, "dir"), lang = Arg(args, "lang"), snap = Arg(args, "snapshot"), screen = Arg(args, "screen");
+            string dir = Args.Get(args, "dir"), lang = Args.Get(args, "lang"), snap = Args.Get(args, "snapshot"), screen = Args.Get(args, "screen");
             if (dir != null && !Settings.IsGame(dir)) dir = null; else if (dir == null) dir = Settings.FindGame();
             if (dir == null)
             {
@@ -48,14 +32,14 @@ namespace ZanZarahHD
             var s = new Settings(System.IO.Path.GetFullPath(dir).TrimEnd('\\'));
             if (lang == null) lang = s.Language;
             if (lang == "de" || lang == "en") T.German = lang == "de";
-            if (Arg(args, "update") != null) return Updater.Silent(s);
-            string trial = Arg(args, "trial");
+            if (Args.Get(args, "update") != null) return Updater.Silent(s);
+            string trial = Args.Get(args, "trial");
             if (trial != null) { new LauncherForm(s, false).Trial(trial); return 0; }
             using (var form = new LauncherForm(s, snap != null))
             {
                 if (snap != null)
-                    return form.Snapshot(snap, float.Parse(Arg(args, "scale") ?? "1", CultureInfo.InvariantCulture), Arg(args, "help") != null, Arg(args, "keys") ?? "");
-                if (Arg(args, "updated") != null) form.Say(T.S("Aktualisiert auf Version ", "Updated to version ") + Version, false);
+                    return form.Snapshot(snap, float.Parse(Args.Get(args, "scale") ?? "1", CultureInfo.InvariantCulture), Args.Get(args, "help") != null, Args.Get(args, "keys") ?? "");
+                if (Args.Get(args, "updated") != null) form.Say(T.S("Aktualisiert auf Version ", "Updated to version ") + Version, false);
                 Application.Run(form);
             }
             return 0;
