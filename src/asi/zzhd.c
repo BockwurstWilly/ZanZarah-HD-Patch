@@ -4,6 +4,9 @@
    - Borderless:  the exclusive fullscreen path of the game crashes on current Windows (intro video, Esc menu),
                   its windowed path does not. The game is started windowed and the window covers the monitor;
                   picture and mouse are scaled to it with the original aspect ratio.
+   - Resolution:  the game knows three sizes up to 1024x768; the largest one is replaced (default: monitor size).
+                  The 2048 pixel limit of the Direct3D 7 runtime is raised, the field of view follows the aspect
+                  ratio (RenderWare view window) and the interface is laid out for a smaller picture and enlarged.
    - FastText:    the game draws every letter with its own DirectDraw blit from system to video memory
                   (about 0.27 ms each). These blits are composed in system memory and uploaded once.
    - KeepRunning: losing the focus made the game restart from the startup menu; it now just pauses.
@@ -18,11 +21,14 @@
 #define CINTERFACE
 #define DIRECTDRAW_VERSION 0x0700
 #include <ddraw.h>
+#include <stdlib.h>
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
 
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uiscale, uismooth, widefov; } cfg;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
 
@@ -44,6 +50,11 @@ static void load_settings(HINSTANCE self)
     p = strrchr(ini, '\\'); if (!p) return;
     strcpy_s(p + 1, MAX_PATH - (p + 1 - ini), "ZanZarahHD.ini");
     cfg.borderless  = GetPrivateProfileIntA("Display", "Borderless", 1, ini);
+    cfg.w           = GetPrivateProfileIntA("Display", "Width", 0, ini);
+    cfg.h           = GetPrivateProfileIntA("Display", "Height", 0, ini);
+    cfg.uiscale     = GetPrivateProfileIntA("Display", "UIScale", 0, ini);
+    cfg.uismooth    = GetPrivateProfileIntA("Display", "UISmooth", 1, ini);
+    cfg.widefov     = GetPrivateProfileIntA("Display", "WideFov", 1, ini);
     cfg.fps         = GetPrivateProfileIntA("Display", "FpsLimit", 60, ini);
     cfg.keeprunning = GetPrivateProfileIntA("Display", "KeepRunning", 1, ini);
     cfg.fasttext    = GetPrivateProfileIntA("Display", "FastText", 1, ini);
@@ -108,6 +119,18 @@ static BYTE *find(const short *pat, int len)
     return hit;
 }
 
+/* Redirects a function whose first n bytes are whole, position independent instructions; returns the original. */
+static void *detour(BYTE *at, int n, void *fn)
+{
+    BYTE *t = (BYTE *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); DWORD o;
+    if (!t) return NULL;
+    memcpy(t, at, n); t[n] = 0xE9; *(DWORD *)(t + n + 1) = (DWORD)((at + n) - (t + n + 5));
+    VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &o);
+    memset(at, 0x90, n); at[0] = 0xE9; *(DWORD *)(at + 1) = (DWORD)((BYTE *)fn - (at + 5));
+    VirtualProtect(at, n, o, &o); FlushInstructionCache(GetCurrentProcess(), at, n);
+    return t;
+}
+
 /* ---- frame rate cap and statistics --------------------------------------------------------------------- */
 static HANDLE g_timer;
 static double g_due, g_last, g_sec, g_max, g_flushms;
@@ -145,6 +168,24 @@ static void frame(void)
 static HWND g_wnd;
 static RECT g_mon, g_view;          /* monitor, and the picture inside it (screen coordinates) */
 static int g_gw, g_gh;              /* size of the game's picture */
+static int g_vw, g_vh;              /* size the interface is laid out for (picture / UI scale) */
+
+/* The game derives the height of the duel display from the picture WIDTH (y = 0.65 * width ...), which only fits 4:3.
+   These factors are replaced by ones that keep the distance to the lower edge. */
+static const struct { float v; int refs; } hud_def[7] = { {0.65f,4}, {0.71f,3}, {0.72f,4}, {0.68f,5}, {0.725f,7}, {0.685f,6}, {0.69f,2} };
+static float g_hud[7];
+
+static void set_size(int w, int h)
+{
+    int i;
+    int s = cfg.uiscale;
+    if (s <= 0) s = min(w / 640, h / 480);
+    while (s > 1 && (w / s < 640 || h / s < 480)) s--;      /* the windows of the game are 640x480 */
+    if (s < 1) s = 1;
+    g_gw = w; g_gh = h; g_vw = w / s; g_vh = h / s;
+    for (i = 0; i < 7; i++) g_hud[i] = hud_def[i].v - (0.75f - (float)g_vh / g_vw);
+    lg("picture %dx%d, interface %dx%d (scale %d)", w, h, g_vw, g_vh, s);
+}
 
 static void layout(void)
 {
@@ -163,8 +204,8 @@ static BOOL (WINAPI *rSetWindowPos)(HWND, HWND, int, int, int, int, UINT);
 static BOOL WINAPI hSetWindowPos(HWND h, HWND a, int x, int y, int cx, int cy, UINT f)
 {
     if (h != g_wnd || (f & SWP_NOSIZE) || cx <= 0 || cy <= 0) return rSetWindowPos(h, a, x, y, cx, cy, f);
-    g_gw = cx; g_gh = cy; layout();
-    lg("picture %dx%d -> %ld,%ld %ldx%ld", cx, cy, g_view.left, g_view.top, g_view.right - g_view.left, g_view.bottom - g_view.top);
+    set_size(cx, cy); layout();
+    lg("shown at %ld,%ld %ldx%ld", g_view.left, g_view.top, g_view.right - g_view.left, g_view.bottom - g_view.top);
     SetWindowLongA(h, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
     SetWindowLongA(h, GWL_EXSTYLE, WS_EX_APPWINDOW);
     return rSetWindowPos(h, HWND_TOP, g_mon.left, g_mon.top, g_mon.right - g_mon.left, g_mon.bottom - g_mon.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -178,21 +219,21 @@ static HWND WINAPI hCreateWindow(DWORD ex, LPCSTR c, LPCSTR n, DWORD s, int x, i
     return r;
 }
 
-/* The game reads the cursor as if its picture started at 0,0 with one pixel per pixel. */
+/* The game reads the cursor as if its picture started at 0,0, in interface pixels. */
 static BOOL (WINAPI *rGetCursorPos)(POINT *);
 static BOOL WINAPI hGetCursorPos(POINT *p)
 {
     BOOL r = rGetCursorPos(p); int w = g_view.right - g_view.left, h = g_view.bottom - g_view.top;
     if (r && g_gw > 0 && w > 0 && h > 0) {
-        p->x = MulDiv(p->x - g_view.left, g_gw, w); p->y = MulDiv(p->y - g_view.top, g_gh, h);
-        p->x = max(0, min(p->x, g_gw - 1)); p->y = max(0, min(p->y, g_gh - 1));
+        p->x = MulDiv(p->x - g_view.left, g_vw, w); p->y = MulDiv(p->y - g_view.top, g_vh, h);
+        p->x = max(0, min(p->x, g_vw - 1)); p->y = max(0, min(p->y, g_vh - 1));
     }
     return r;
 }
 static BOOL (WINAPI *rSetCursorPos)(int, int);
 static BOOL WINAPI hSetCursorPos(int x, int y)
 {
-    if (g_gw > 0) { x = g_view.left + MulDiv(x, g_view.right - g_view.left, g_gw); y = g_view.top + MulDiv(y, g_view.bottom - g_view.top, g_gh); }
+    if (g_gw > 0) { x = g_view.left + MulDiv(x, g_view.right - g_view.left, g_vw); y = g_view.top + MulDiv(y, g_view.bottom - g_view.top, g_vh); }
     return rSetCursorPos(x, y);
 }
 static BOOL (WINAPI *rClipCursor)(const RECT *);
@@ -208,34 +249,174 @@ static LPSTR WINAPI hGetCommandLine(void)
 }
 
 /* ---- startup dialog ------------------------------------------------------------------------------------- */
-/* If the resolution of game.cfg is not offered (the shipped 640x480x16 is not, in a window on a 32 bit desktop),
-   the list stays without a selection and "Start" crashes the game. Select a usable entry in that case. */
+/* The list offers the sizes of the game's table that Windows reports as display modes. Our size is selected when the
+   dialog opens. Without any selection (the shipped 640x480x16 is not offered in a window) "Start" would crash. */
 #define ID_RESOLUTION 0x409
 static LRESULT (WINAPI *rSendMessage)(HWND, UINT, WPARAM, LPARAM);
 static LRESULT select_resolution(HWND h)
 {
-    int i, n = (int)rSendMessage(h, CB_GETCOUNT, 0, 0), pick = n - 1; char t[128];
+    int i, n = (int)rSendMessage(h, CB_GETCOUNT, 0, 0), pick = n - 1; char t[128], want[32];
     if (n <= 0) return CB_ERR;
+    sprintf_s(want, sizeof want, "%dx%dx32", cfg.w, cfg.h);
     for (i = 0; i < n; i++) {
         if (rSendMessage(h, CB_GETLBTEXTLEN, i, 0) >= (LRESULT)sizeof t || rSendMessage(h, CB_GETLBTEXT, i, (LPARAM)t) == CB_ERR) continue;
         lg("resolution %d: %s", i, t);
-        if (strstr(t, "1024") && strstr(t, "768")) pick = i;
+        if (!strcmp(t, want)) pick = i;
     }
-    lg("no valid resolution selected, using entry %d", pick);
+    lg("using resolution %d", pick);
     return rSendMessage(h, CB_SETCURSEL, pick, 0);
 }
 static LRESULT WINAPI hSendMessage(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    static HWND done;
     LRESULT r = rSendMessage(h, m, w, l);
-    if (r == CB_ERR && (m == CB_SETCURSEL || m == CB_GETCURSEL) && GetDlgCtrlID(h) == ID_RESOLUTION) r = select_resolution(h);
+    if ((m == CB_SETCURSEL || m == CB_GETCURSEL) && GetDlgCtrlID(h) == ID_RESOLUTION && (r == CB_ERR || (m == CB_SETCURSEL && h != done))) { done = h; r = select_resolution(h); }
     return r;
+}
+
+/* ---- resolution, field of view and interface size (RenderWare 3.10) ------------------------------------ */
+/* Replaces 1024x768x32 in the table { width, height, depth } x 6. There are three copies: the first one is compared with
+   the display modes of Windows and stays, so any size can be used; the others give the name and the size of the picture. */
+static void patch_tables(void)
+{
+    static const DWORD tab[18] = { 640,480,16, 800,600,16, 1024,768,16, 640,480,32, 800,600,32, 1024,768,32 };
+    BYTE *b = (BYTE *)GetModuleHandleA(NULL), *p, *e; DWORD o, v[2]; int i, k, n = 0;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+    v[0] = cfg.w; v[1] = cfg.h;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
+        if (s->Characteristics & IMAGE_SCN_MEM_EXECUTE) continue;
+        p = b + s->VirtualAddress; e = p + s->Misc.VirtualSize - sizeof tab;
+        for (; p <= e; p += 4) {
+            for (k = 0; k < 18 && ((DWORD *)p)[k] == tab[k]; k++) { }
+            if (k < 18 || !n++) continue;
+            VirtualProtect(p + 60, 8, PAGE_READWRITE, &o); memcpy(p + 60, v, 8); VirtualProtect(p + 60, 8, o, &o);
+        }
+    }
+    lg("resolution tables: %d of 3", n);
+}
+
+/* The Direct3D 7 runtime refuses render targets beyond 2048 pixels: "mov eax,800h / cmp [width],eax / ja" (twice). */
+static void raise_d3d_limit(void)
+{
+    static int done; BYTE *b = (BYTE *)GetModuleHandleA("d3dim700.dll"), *p, *e; int n = 0, k; DWORD o; IMAGE_NT_HEADERS *nt;
+    if (done || !b) return;
+    done = 1; nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    p = b + nt->OptionalHeader.BaseOfCode; e = p + nt->OptionalHeader.SizeOfCode - 24;
+    for (; p < e; p++) {
+        if (p[0] != 0xB8 || *(DWORD *)(p + 1) != 0x800 || p[5] != 0x39) continue;
+        k = p[6] == 0x45 ? 8 : p[6] == 0x85 ? 11 : 0;                               /* cmp [ebp+disp8/32],eax */
+        if (!k || p[k] != 0x0F || p[k + 1] != 0x87) continue;                         /* ja */
+        VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(p + 1) = 0x4000; VirtualProtect(p + 1, 4, o, &o); n++;
+    }
+    lg("Direct3D size limit raised at %d places", n);
+}
+
+static BYTE **g_rw;                 /* RenderWare engine instance; its first member is the current camera */
+static int on_main(const BYTE *cam) /* does this camera draw the game's picture (and not a texture)? */
+{
+    const BYTE *r = cam ? *(BYTE **)(cam + 0x60) : NULL;
+    return r && g_gw > 0 && *(int *)(r + 0x0C) == g_gw && *(int *)(r + 0x10) == g_gh;
+}
+
+/* RwCameraSetViewWindow(camera, {x,y}): the game always asks for 4:3; keep the height, widen (or not) the width. */
+static void *(__cdecl *rSetViewWindow)(BYTE *, const float *);
+static void *__cdecl hSetViewWindow(BYTE *cam, const float *v)
+{
+    float w[2]; w[0] = v[0]; w[1] = v[1];
+    if (cfg.widefov && on_main(cam)) w[0] = v[0] * ((float)g_gw * 3.0f) / ((float)g_gh * 4.0f);
+    return rSetViewWindow(cam, w);
+}
+
+/* Constructor of the main camera: it keeps the picture size at +13Ch/+140h, where the whole interface reads it. */
+static void *(__fastcall *rCamera)(BYTE *, void *, void *, int *);
+static void *__fastcall hCamera(BYTE *self, void *edx, void *a, int *p)
+{
+    void *r;
+    if (p[2] != g_gw || p[3] != g_gh) set_size(p[2], p[3]);
+    r = rCamera(self, edx, a, p);
+    *(int *)(self + 0x13C) = g_vw; *(int *)(self + 0x140) = g_vh;
+    return r;
+}
+
+/* RwIm2DRender(Indexed)Primitive: 2D vertices (x, y, z, rhw, colour, specular, u, v) come in interface pixels. */
+static float *scaled(const float *v, int n)
+{
+    static float *buf; static int cap; int i; float sx, sy;
+    if (n <= 0 || g_vw == g_gw || !g_rw || !on_main(*(BYTE **)*g_rw)) return NULL;
+    if (n > cap) { float *t = (float *)realloc(buf, (n + 256) * 32); if (!t) return NULL; buf = t; cap = n + 256; }
+    memcpy(buf, v, n * 32); sx = (float)g_gw / g_vw; sy = (float)g_gh / g_vh;
+    for (i = 0; i < n; i++) { buf[i * 8] *= sx; buf[i * 8 + 1] *= sy; }
+    return buf;
+}
+static void im2d_log(void *ret, const float *v, int n)
+{
+    static void *seen[48]; static int cnt; int i; float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    if (!cfg.log || cnt == 48) return;
+    for (i = 0; i < cnt; i++) if (seen[i] == ret) return;
+    seen[cnt++] = ret;
+    for (i = 0; i < n; i++) { x0 = min(x0, v[i * 8]); x1 = max(x1, v[i * 8]); y0 = min(y0, v[i * 8 + 1]); y1 = max(y1, v[i * 8 + 1]); }
+    lg("2D from %p: %d vertices, %.0f,%.0f - %.0f,%.0f, main %d", ret, n, x0, y0, x1, y1, g_rw ? on_main(*(BYTE **)*g_rw) : -1);
+}
+static int (__cdecl *rIm2D)(int, const float *, int);
+static int (__cdecl *rIm2DIndexed)(int, const float *, int, const WORD *, int);
+static int __cdecl hIm2D(int p, const float *v, int n) { float *s; im2d_log(_ReturnAddress(), v, n); s = scaled(v, n); return rIm2D(p, s ? s : v, n); }
+static int __cdecl hIm2DIndexed(int p, const float *v, int n, const WORD *x, int m) { float *s; im2d_log(_ReturnAddress(), v, n); s = scaled(v, n); return rIm2DIndexed(p, s ? s : v, n, x, m); }
+
+static void patch_hud(void)
+{
+    BYTE *b = (BYTE *)GetModuleHandleA(NULL), *p, *e, *hit[7][8]; int n[7] = { 0 }, i, k, ok = 0; DWORD o;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    float *f; DWORD size = nt->OptionalHeader.SizeOfImage;
+    p = b + nt->OptionalHeader.BaseOfCode; e = p + nt->OptionalHeader.SizeOfCode - 16;
+    for (; p < e; p++) {
+        if (!((p[0] == 0xD9 && p[1] == 0x05) || (p[0] == 0xD8 && p[1] == 0x0D))) continue;          /* fld / fmul [constant] */
+        f = *(float **)(p + 2);
+        if ((BYTE *)f < b || (BYTE *)f > b + size - 4) continue;
+        if (p[0] == 0xD9 && p[6] == 0x8B && p[7] == 0x40 && p[8] == 0x58) continue;                  /* a 0.71 that is no height */
+        for (i = 0; i < 7; i++) if (*f == hud_def[i].v) { if (n[i] < 8) hit[i][n[i]] = p + 2; n[i]++; }
+    }
+    for (i = 0; i < 7; i++) ok += n[i] == hud_def[i].refs;
+    lg("duel display: %d of 7 heights found (%d %d %d %d %d %d %d)", ok, n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+    if (ok < 7) return;
+    for (i = 0; i < 7; i++) for (k = 0; k < n[i]; k++) {
+        VirtualProtect(hit[i][k], 4, PAGE_EXECUTE_READWRITE, &o); *(float **)hit[i][k] = &g_hud[i]; VirtualProtect(hit[i][k], 4, o, &o);
+    }
+}
+
+static void patch_picture(void)
+{
+    static const short view[] = { 0x53, 0x8B,0x5C,0x24,0x08, 0x83,0xEC,0x08, 0x8B,0x44,0x24,0x14, 0x8B,0x10, 0x89,0x53,0x68, 0x8B,0x40,0x04, 0x89,0x43,0x6C };
+    static const short cam[] = { 0xB8,-1,-1,-1,-1, 0xE8,-1,-1,-1,-1, 0x83,0xEC,0x14, 0x53, 0x56, 0x57, 0x8B,0xD9, 0x6A,0x02, 0x89,0x5D,0xF0, 0xE8,-1,-1,-1,-1, 0x8B,0x45,0x08, 0x33,0xF6, 0x89,0x43,0x0C };
+    static const short prim[] = { 0x83,0xEC,0x10, 0x8B,0x44,0x24,0x1C, 0x8B,0x54,0x24,0x18, 0x8B,0x4C,0x24,0x14, 0x89,0x44,0x24,0x08, 0x89,0x54,0x24,0x04, 0xA1,-1,-1,-1,-1, 0x89,0x0C,0x24, 0xFF,0x50,0x30 };
+    static const short idx[] = { 0x83,0xEC,0x20, 0xA1,-1,-1,-1,-1, 0x8B,0x54,0x24,0x24, 0x8B,0x4C,0x24,0x28, 0x89,0x7C,0x24,0x18, 0x8B,0x7C,0x24,0x34, 0x89,0x74,0x24,0x1C, 0x8B,0x74,0x24,0x30, 0x89,0x14,0x24, 0x8B,0x54,0x24,0x2C, 0x8B,0x40,0x34 };
+    BYTE *pv = find(view, sizeof view / 2), *pc = find(cam, sizeof cam / 2), *pp = find(prim, sizeof prim / 2), *pi = find(idx, sizeof idx / 2);
+    BYTE *b = (BYTE *)GetModuleHandleA(NULL), *p, *e, *call = NULL; int n = 0; DWORD o;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (pc) for (p = b + nt->OptionalHeader.BaseOfCode, e = p + nt->OptionalHeader.SizeOfCode - 5; p < e; p++)
+        if (*p == 0xE8 && p + 5 + *(int *)(p + 1) == pc) { call = p; n++; }
+    lg("view window %p, camera %p (%d calls), 2D %p %p", pv, pc, n, pp, pi);
+    if (!pv || n != 1 || !pp || !pi) { cfg.uiscale = 1; cfg.widefov = 0; lg("unknown game version: interface and field of view left alone"); return; }
+    patch_hud();
+    g_rw = *(BYTE ***)(pp + 24);
+    *(void **)&rSetViewWindow = detour(pv, 8, hSetViewWindow);
+    *(void **)&rIm2D = detour(pp, 7, hIm2D);
+    *(void **)&rIm2DIndexed = detour(pi, 8, hIm2DIndexed);
+    *(void **)&rCamera = pc;
+    VirtualProtect(call + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(call + 1) = (DWORD)((BYTE *)hCamera - (call + 5)); VirtualProtect(call + 1, 4, o, &o);
 }
 
 /* ---- text batching ------------------------------------------------------------------------------------- */
 #define EMPTY 0x00FE01FDu           /* "nothing drawn here" in the overlay */
 static IDirectDraw7 *g_dd;
 static Surf *g_primary;
-static struct { Surf *s, *target; int w, h, pending; RECT dirty; DDSURFACEDESC2 map; } ov;
+static struct { Surf *s, *target; Surf *tex; int w, h, tw, th, xw, xh, pending; RECT dirty; DDSURFACEDESC2 map; } ov;   /* tw,th: target size; tex (xw,xh): GPU copy */
+#define NOTHING (ov.tex ? 0 : EMPTY)
+
+static RECT enlarge(const RECT *r, int w, int h, int tw, int th)
+{
+    RECT o; o.left = MulDiv(r->left, tw, w); o.right = MulDiv(r->right, tw, w); o.top = MulDiv(r->top, th, h); o.bottom = MulDiv(r->bottom, th, h);
+    return o;
+}
 
 static HRESULT (WINAPI *rLock)(Surf *, RECT *, DDSURFACEDESC2 *, DWORD, HANDLE);
 static HRESULT (WINAPI *rUnlock)(Surf *, RECT *);
@@ -249,7 +430,7 @@ static void ov_fill(const RECT *r)
     LONG y, x;
     for (y = r->top; y < r->bottom; y++) {
         DWORD *p = (DWORD *)((BYTE *)ov.map.lpSurface + y * ov.map.lPitch);
-        for (x = r->left; x < r->right; x++) p[x] = EMPTY;
+        for (x = r->left; x < r->right; x++) p[x] = NOTHING;
     }
 }
 
@@ -259,39 +440,105 @@ static int ov_lock(void)
     return rLock(ov.s, NULL, &ov.map, DDLOCK_WAIT, NULL) == DD_OK;
 }
 
+/* The enlarged interface is drawn by the graphics card as one textured rectangle. */
+static void *g_dev; static void **g_devfn;      /* Direct3D device and its original function table */
+static int g_nogpu;
+#define DEV(n, ...) ((HRESULT (WINAPI *)(void *, __VA_ARGS__))g_devfn[n])
+#define DEV0(n) ((HRESULT (WINAPI *)(void *))g_devfn[n])
+static int gpu_draw(void)
+{
+    static const DWORD rs[][2] = { {7,0},{8,3},{9,2},{14,0},{15,0},{19,2},{20,6},{22,1},{27,1},{28,0},{29,0},{41,0},{52,0},{136,1},{137,0},{128,0} };
+    static const DWORD ts[][2] = { {1,2},{2,2},{4,2},{5,2},{11,0},{13,3},{14,3},{18,1},{24,0} };
+    struct { float x, y, z, w, u, v; } q[4]; struct { DWORD x, y, w, h; float n, f; } vp; Surf *rt = NULL; DWORD block = 0; RECT r = ov.dirty, all; HRESULT hr; int i;
+    if (DEV(9, Surf **)(g_dev, &rt) != DD_OK || !rt) return 0;
+    rt->lpVtbl->Release(rt); if (rt != ov.target) return 0;
+    SetRect(&all, 0, 0, ov.w, ov.h); InflateRect(&r, 1, 1); IntersectRect(&r, &r, &all);         /* one empty pixel around */
+    if (rBlt(ov.tex, &r, ov.s, &r, DDBLT_WAIT, NULL) != DD_OK) return 0;
+    if (DEV(42, DWORD, DWORD *)(g_dev, 1, &block) != DD_OK) return 0;                               /* all states */
+    vp.x = vp.y = 0; vp.w = ov.tw; vp.h = ov.th; vp.n = 0; vp.f = 1; DEV(13, void *)(g_dev, &vp);
+    for (i = 0; i < sizeof rs / sizeof *rs; i++) DEV(20, DWORD, DWORD)(g_dev, rs[i][0], rs[i][1]);  /* no depth, fog, light; one / inverse alpha */
+    for (i = 0; i < sizeof ts / sizeof *ts; i++) DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, ts[i][0], ts[i][1]);
+    DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 16, cfg.uismooth ? 2 : 1); DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 17, cfg.uismooth ? 2 : 1);
+    DEV(37, DWORD, DWORD, DWORD)(g_dev, 1, 1, 1); DEV(37, DWORD, DWORD, DWORD)(g_dev, 1, 4, 1);
+    DEV(35, DWORD, Surf *)(g_dev, 0, ov.tex);
+    for (i = 0; i < 4; i++) {
+        float x = (float)(i == 1 || i == 3 ? r.right : r.left), y = (float)(i > 1 ? r.bottom : r.top);
+        q[i].x = x * ov.tw / ov.w - 0.5f; q[i].y = y * ov.th / ov.h - 0.5f; q[i].z = 0; q[i].w = 1; q[i].u = x / ov.xw; q[i].v = y / ov.xh;
+    }
+    hr = DEV(25, DWORD, DWORD, void *, DWORD, DWORD)(g_dev, 5, 0x104, q, 4, 0);
+    if (hr != DD_OK && DEV0(5)(g_dev) == DD_OK) {                                                    /* outside of a scene */
+        hr = DEV(25, DWORD, DWORD, void *, DWORD, DWORD)(g_dev, 5, 0x104, q, 4, 0); DEV0(6)(g_dev);
+    }
+    DEV(39, DWORD)(g_dev, block); DEV(41, DWORD)(g_dev, block);
+    if (hr != DD_OK) lg("interface drawing failed %08lX", hr);
+    return hr == DD_OK;
+}
+static Surf *gpu_texture(int w, int h)
+{
+    DDSURFACEDESC2 d; Surf *t = NULL; HRESULT hr;
+    memset(&d, 0, sizeof d); d.dwSize = sizeof d; d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    for (d.dwWidth = 256; (int)d.dwWidth < w; d.dwWidth *= 2) { }
+    for (d.dwHeight = 256; (int)d.dwHeight < h; d.dwHeight *= 2) { }
+    d.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY; d.ddpfPixelFormat.dwSize = sizeof d.ddpfPixelFormat;
+    d.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS; d.ddpfPixelFormat.dwRGBBitCount = 32;
+    d.ddpfPixelFormat.dwRBitMask = 0xFF0000; d.ddpfPixelFormat.dwGBitMask = 0xFF00; d.ddpfPixelFormat.dwBBitMask = 0xFF; d.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
+    hr = rCreateSurface(g_dd, &d, &t, NULL);
+    if (hr != DD_OK) { d.ddsCaps.dwCaps = DDSCAPS_TEXTURE; hr = rCreateSurface(g_dd, &d, &t, NULL); }
+    if (hr != DD_OK) { lg("interface texture %lux%lu failed %08lX", d.dwWidth, d.dwHeight, hr); g_nogpu = 1; return NULL; }
+    ov.xw = d.dwWidth; ov.xh = d.dwHeight;
+    return t;
+}
+
 static void ov_drop(void)
 {
     if (ov.s) { rUnlock(ov.s, NULL); ov.s->lpVtbl->Release(ov.s); }
+    if (ov.tex) ov.tex->lpVtbl->Release(ov.tex);
     memset(&ov, 0, sizeof ov);
 }
 
 static int ov_prepare(Surf *target, const DDSURFACEDESC2 *td)
 {
     DDSURFACEDESC2 d; DDCOLORKEY k; RECT all;
-    if (ov.s && ov.w == (int)td->dwWidth && ov.h == (int)td->dwHeight) { ov.target = target; return 1; }
+    int w = td->dwWidth, h = td->dwHeight;
+    if (w == g_gw && h == g_gh) { w = g_vw; h = g_vh; }
+    ov.tw = td->dwWidth; ov.th = td->dwHeight;
+    if (ov.s && ov.w == w && ov.h == h) { ov.target = target; return 1; }
     ov_drop();
+    ov.tw = td->dwWidth; ov.th = td->dwHeight;
     memset(&d, 0, sizeof d); d.dwSize = sizeof d;
     d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
-    d.dwWidth = td->dwWidth; d.dwHeight = td->dwHeight; d.ddpfPixelFormat = td->ddpfPixelFormat;
+    d.dwWidth = w; d.dwHeight = h; d.ddpfPixelFormat = td->ddpfPixelFormat;
     d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
-    if (!g_dd || rCreateSurface(g_dd, &d, &ov.s, NULL) != DD_OK) { ov.s = NULL; return 0; }
+    if (!g_dd) return 0;
+    if (ov.tw == g_gw && ov.th == g_gh && w != ov.tw && !g_nogpu && g_dev && td->ddpfPixelFormat.dwRBitMask == 0xFF0000 && (ov.tex = gpu_texture(w, h)) != NULL) {
+        d.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS; d.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
+    }
+    if (rCreateSurface(g_dd, &d, &ov.s, NULL) != DD_OK) { ov.s = NULL; ov_drop(); return 0; }
     k.dwColorSpaceLowValue = k.dwColorSpaceHighValue = EMPTY;
     ov.s->lpVtbl->SetColorKey(ov.s, DDCKEY_SRCBLT, &k);
-    if (!ov_lock()) { ov.s->lpVtbl->Release(ov.s); ov.s = NULL; return 0; }
-    ov.w = d.dwWidth; ov.h = d.dwHeight; ov.target = target;
+    if (!ov_lock()) { ov.s->lpVtbl->Release(ov.s); ov.s = NULL; ov_drop(); return 0; }
+    ov.w = w; ov.h = h; ov.tw = td->dwWidth; ov.th = td->dwHeight; ov.target = target;
     SetRect(&all, 0, 0, ov.w, ov.h); ov_fill(&all);
-    lg("text overlay %dx%d", ov.w, ov.h);
+    lg("text overlay %dx%d%s", ov.w, ov.h, ov.tex ? " on the graphics card" : "");
     return 1;
 }
 
 /* Upload what has been collected. Called before anything else touches the target. */
 static void __cdecl flush(void)
 {
-    double t; HRESULT hr;
+    double t; HRESULT hr; RECT to;
     if (!ov.pending) return;
     t = now(); ov.pending = 0;
     rUnlock(ov.s, NULL);
-    hr = rBlt(ov.target, &ov.dirty, ov.s, &ov.dirty, DDBLT_WAIT | DDBLT_KEYSRC, NULL);
+    to = enlarge(&ov.dirty, ov.w, ov.h, ov.tw, ov.th);
+    if (ov.tex) {
+        if (!gpu_draw()) g_nogpu = 1;
+        if (ov_lock()) ov_fill(&ov.dirty); else { ov.s->lpVtbl->Release(ov.s); ov.s = NULL; ov_drop(); }
+        if (g_nogpu) { lg("back to DirectDraw for the interface"); ov_drop(); }
+        g_flushes++; g_flushms += now() - t;
+        return;
+    }
+    hr = rBlt(ov.target, &to, ov.s, &ov.dirty, DDBLT_WAIT | DDBLT_KEYSRC, NULL);
     if (hr != DD_OK) { static int once; if (!once++) lg("text upload failed %08lX", hr); }
     if (ov_lock()) ov_fill(&ov.dirty); else { ov.s->lpVtbl->Release(ov.s); memset(&ov, 0, sizeof ov); }
     g_flushes++; g_flushms += now() - t;
@@ -311,6 +558,14 @@ static int batch(Surf *dst, RECT *dr, Surf *src, RECT *sr, DWORD f, DDBLTFX *fx)
     if (dr) d = *dr; else SetRect(&d, 0, 0, dd.dwWidth, dd.dwHeight);
     if (sr) s = *sr; else SetRect(&s, 0, 0, sd.dwWidth, sd.dwHeight);
     w = d.right - d.left; h = d.bottom - d.top;
+    if (dd.dwWidth == (DWORD)g_gw && dd.dwHeight == (DWORD)g_gh) {
+        if (sd.dwWidth == dd.dwWidth && sd.dwHeight == dd.dwHeight && g_gw > 1024) return 0;   /* copy of the whole picture */
+        dd.dwWidth = g_vw; dd.dwHeight = g_vh;
+        if (d.right > g_vw) { s.right -= d.right - g_vw; d.right = g_vw; }
+        if (d.bottom > g_vh) { s.bottom -= d.bottom - g_vh; d.bottom = g_vh; }
+        w = d.right - d.left; h = d.bottom - d.top;
+        if (w <= 0 || h <= 0) return 1;                                                         /* outside of the interface */
+    }
     if (w <= 0 || h <= 0 || w != s.right - s.left || h != s.bottom - s.top) return 0;
     if (d.left < 0 || d.top < 0 || d.right > (LONG)dd.dwWidth || d.bottom > (LONG)dd.dwHeight) return 0;
     if (s.left < 0 || s.top < 0 || s.right > (LONG)sd.dwWidth || s.bottom > (LONG)sd.dwHeight) return 0;
@@ -319,7 +574,7 @@ static int batch(Surf *dst, RECT *dr, Surf *src, RECT *sr, DWORD f, DDBLTFX *fx)
         key = k.dwColorSpaceLowValue;
     }
     if (ov.pending && ov.target != dst) flush();
-    if (!ov_prepare(dst, &dd)) return 0;
+    if (dst->lpVtbl->GetSurfaceDesc(dst, &dd) != DD_OK || !ov_prepare(dst, &dd)) return 0;
     memset(&m, 0, sizeof m); m.dwSize = sizeof m;
     if (rLock(src, NULL, &m, DDLOCK_WAIT | DDLOCK_READONLY, NULL) != DD_OK) return 0;
     mask = sd.ddpfPixelFormat.dwRBitMask | sd.ddpfPixelFormat.dwGBitMask | sd.ddpfPixelFormat.dwBBitMask;
@@ -330,7 +585,7 @@ static int batch(Surf *dst, RECT *dr, Surf *src, RECT *sr, DWORD f, DDBLTFX *fx)
         for (x = 0; x < w; x++) {
             DWORD c = a[x] & mask;
             if (keyed && c == key) continue;
-            b[x] = c == EMPTY ? c ^ 1 : c;
+            b[x] = ov.tex ? c | 0xFF000000 : c == EMPTY ? c ^ 1 : c;
         }
     }
     rUnlock(src, NULL);
@@ -355,6 +610,17 @@ static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX 
         return hr;
     }
     g_direct++;
+    if (q && d && g_vw != g_gw) {                       /* interface parts that could not be collected */
+        DDSURFACEDESC2 a, b; RECT e;
+        memset(&a, 0, sizeof a); a.dwSize = sizeof a; b = a;
+        if (s->lpVtbl->GetSurfaceDesc(s, &a) == DD_OK && q->lpVtbl->GetSurfaceDesc(q, &b) == DD_OK && (a.ddsCaps.dwCaps & DDSCAPS_3DDEVICE)
+            && a.dwWidth == (DWORD)g_gw && a.dwHeight == (DWORD)g_gh && (b.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY)) {
+            /* the copy of the picture behind a menu: its black pixels are no holes */
+            if (b.dwWidth == a.dwWidth && b.dwHeight == a.dwHeight) return rBlt(s, d, q, r, g_gw > 1024 ? f & ~(DWORD)DDBLT_KEYSRC : f, fx);
+            e = enlarge(d, g_vw, g_vh, g_gw, g_gh);
+            return rBlt(s, &e, q, r, f, fx);
+        }
+    }
     return rBlt(s, d, q, r, f, fx);
 }
 
@@ -382,6 +648,7 @@ static void wrap_device(void *dev)
         if (draws(n)) { *c++ = 0xE8; *(DWORD *)c = (DWORD)((BYTE *)flush - (c + 4)); c += 4; }
         *c++ = 0xFF; *c++ = 0x25; *(void ***)c = real + n; c += 4;
     }
+    g_dev = dev; g_devfn = real;
     lg("device table: %d entries", n);
     if (n < 49) { VirtualFree(own, 0, MEM_RELEASE); cfg.fasttext = 0; return; }
     VirtualProtect(own, 4096, PAGE_EXECUTE_READWRITE, &o);
@@ -403,7 +670,7 @@ static HRESULT (WINAPI *rQueryInterface)(IDirectDraw7 *, const GUID *, void **);
 static HRESULT WINAPI hQueryInterface(IDirectDraw7 *s, const GUID *g, void **o)
 {
     HRESULT hr = rQueryInterface(s, g, o);
-    if (hr == DD_OK && !memcmp(g, &IID_D3D7, sizeof *g)) vhook(*o, 4, (void **)&rCreateDevice, hCreateDevice, "CreateDevice");
+    if (hr == DD_OK && !memcmp(g, &IID_D3D7, sizeof *g)) { raise_d3d_limit(); vhook(*o, 4, (void **)&rCreateDevice, hCreateDevice, "CreateDevice"); }
     return hr;
 }
 static HRESULT WINAPI hCreateSurface(IDirectDraw7 *s, DDSURFACEDESC2 *d, Surf **o, IUnknown *u)
@@ -464,12 +731,13 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     { char *n = strrchr(s, '\\'); if (!n || lstrcmpiA(n + 1, "zanthp.exe")) return TRUE; }
 
     load_settings(self);
-    lg("ZanZarah HD: borderless %d, fps limit %d, keep running %d, fast text %d", cfg.borderless, cfg.fps, cfg.keeprunning, cfg.fasttext);
+    if (cfg.borderless) SetProcessDPIAware();
+    if (cfg.w < 640 || cfg.h < 480 || cfg.w > 16384 || cfg.h > 16384) { cfg.w = GetSystemMetrics(SM_CXSCREEN); cfg.h = GetSystemMetrics(SM_CYSCREEN); }
+    lg("ZanZarah HD: %dx%d, borderless %d, fps limit %d, keep running %d, fast text %d", cfg.w, cfg.h, cfg.borderless, cfg.fps, cfg.keeprunning, cfg.fasttext);
     if (cfg.log) AddVectoredExceptionHandler(1, on_exception);
     g_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!iat("DDRAW.dll", "DirectDrawCreateEx", hDirectDrawCreateEx, &rDirectDrawCreateEx)) return TRUE;
     if (cfg.borderless) {
-        SetProcessDPIAware();
         iat("KERNEL32.dll", "GetCommandLineA", hGetCommandLine, &rGetCommandLine);
         iat("USER32.dll", "CreateWindowExA", hCreateWindow, &rCreateWindow);
         iat("USER32.dll", "SetWindowPos", hSetWindowPos, &rSetWindowPos);
@@ -478,6 +746,8 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
         iat("USER32.dll", "ClipCursor", hClipCursor, &rClipCursor);
     }
     iat("USER32.dll", "SendMessageA", hSendMessage, &rSendMessage);
+    patch_tables();
+    patch_picture();
     if (cfg.keeprunning) patch_restart();
     return TRUE;
 }

@@ -22,3 +22,4 @@ docs/HANDOFF.md
 # analysis helper with local paths
 tools/rx.py
 tools/live/
+tools/d.py
