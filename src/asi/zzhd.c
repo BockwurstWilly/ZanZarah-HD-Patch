@@ -7,6 +7,7 @@
    - Resolution:  the game knows three sizes up to 1024x768; the largest one is replaced (default: monitor size).
                   The 2048 pixel limit of the Direct3D 7 runtime is raised, the field of view follows the aspect
                   ratio (RenderWare view window) and the interface is laid out for a smaller picture and enlarged.
+   - Menu:        F9 opens a small menu over the running game (field of view).
    - FastText:    the game draws every letter with its own DirectDraw blit from system to video memory
                   (about 0.27 ms each). These blits are composed in system memory and uploaded once.
    - KeepRunning: losing the focus made the game restart from the startup menu; it now just pauses.
@@ -25,10 +26,12 @@
 #include <intrin.h>
 #pragma intrinsic(_ReturnAddress)
 
+#include <math.h>
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uiscale, uismooth, widefov; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german; } cfg;
+static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
 
@@ -52,9 +55,14 @@ static void load_settings(HINSTANCE self)
     cfg.borderless  = GetPrivateProfileIntA("Display", "Borderless", 1, ini);
     cfg.w           = GetPrivateProfileIntA("Display", "Width", 0, ini);
     cfg.h           = GetPrivateProfileIntA("Display", "Height", 0, ini);
-    cfg.uiscale     = GetPrivateProfileIntA("Display", "UIScale", 0, ini);
+    cfg.uisize      = GetPrivateProfileIntA("Display", "UISize", 100, ini);
     cfg.uismooth    = GetPrivateProfileIntA("Display", "UISmooth", 1, ini);
-    cfg.widefov     = GetPrivateProfileIntA("Display", "WideFov", 1, ini);
+    cfg.fov         = GetPrivateProfileIntA("Display", "Fov", 0, ini); if (cfg.fov) cfg.fov = max(50, min(150, cfg.fov));
+    g_saved = cfg.fov;
+    cfg.menukey     = GetPrivateProfileIntA("Display", "MenuKey", VK_F9, ini);
+    { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
+      cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
+    strcpy_s(g_ini, sizeof g_ini, ini);
     cfg.fps         = GetPrivateProfileIntA("Display", "FpsLimit", 60, ini);
     cfg.keeprunning = GetPrivateProfileIntA("Display", "KeepRunning", 1, ini);
     cfg.fasttext    = GetPrivateProfileIntA("Display", "FastText", 1, ini);
@@ -178,13 +186,13 @@ static float g_hud[7];
 static void set_size(int w, int h)
 {
     int i;
-    int s = cfg.uiscale;
-    if (s <= 0) s = min(w / 640, h / 480);
-    while (s > 1 && (w / s < 640 || h / s < 480)) s--;      /* the windows of the game are 640x480 */
+    /* 100 % = 720 lines: about the size the interface had in the original at 1024x768. Quarter steps. */
+    double s = floor(h / 720.0 * cfg.uisize / 100.0 * 4 + 0.5) / 4, most = min(w / 640.0, h / 480.0);   /* its windows are 640x480 */
+    if (s > most) s = floor(most * 4) / 4;
     if (s < 1) s = 1;
-    g_gw = w; g_gh = h; g_vw = w / s; g_vh = h / s;
+    g_gw = w; g_gh = h; g_vw = (int)(w / s + 0.5); g_vh = (int)(h / s + 0.5);
     for (i = 0; i < 7; i++) g_hud[i] = hud_def[i].v - (0.75f - (float)g_vh / g_vw);
-    lg("picture %dx%d, interface %dx%d (scale %d)", w, h, g_vw, g_vh, s);
+    lg("picture %dx%d, interface %dx%d (scale %.2f)", w, h, g_vw, g_vh, s);
 }
 
 static void layout(void)
@@ -318,14 +326,23 @@ static int on_main(const BYTE *cam) /* does this camera draw the game's picture 
     return r && g_gw > 0 && *(int *)(r + 0x0C) == g_gw && *(int *)(r + 0x10) == g_gh;
 }
 
-/* RwCameraSetViewWindow(camera, {x,y}): the game always asks for 4:3; keep the height, widen (or not) the width. */
+/* RwCameraSetViewWindow(camera, {x,y}): half the size of the view at distance 1. The game always asks for 1 x 0.75
+   (90 degrees across at 4:3). By default the height stays and the width follows the aspect ratio; another angle
+   changes both. All angles are horizontal ones for the current picture. */
+static BYTE *g_cam; static float g_view_x, g_view_y;
+static double fov_auto(void) { return 2 * atan(0.75 * g_gw / g_gh) * 57.29577951; }
+static double fov_now(void) { return cfg.fov ? cfg.fov : fov_auto(); }
 static void *(__cdecl *rSetViewWindow)(BYTE *, const float *);
 static void *__cdecl hSetViewWindow(BYTE *cam, const float *v)
 {
-    float w[2]; w[0] = v[0]; w[1] = v[1];
-    if (cfg.widefov && on_main(cam)) w[0] = v[0] * ((float)g_gw * 3.0f) / ((float)g_gh * 4.0f);
+    float w[2]; double k;
+    if (!on_main(cam)) return rSetViewWindow(cam, v);
+    g_cam = cam; g_view_x = v[0]; g_view_y = v[1];
+    k = tan(fov_now() / 2 / 57.29577951) / (0.75 * g_gw / g_gh);
+    w[0] = (float)(v[0] * k * 0.75 * g_gw / g_gh); w[1] = (float)(v[1] * k);
     return rSetViewWindow(cam, w);
 }
+static void fov_apply(void) { float v[2]; v[0] = g_view_x; v[1] = g_view_y; if (g_cam && on_main(g_cam)) hSetViewWindow(g_cam, v); }
 
 /* Constructor of the main camera: it keeps the picture size at +13Ch/+140h, where the whole interface reads it. */
 static void *(__fastcall *rCamera)(BYTE *, void *, void *, int *);
@@ -395,7 +412,7 @@ static void patch_picture(void)
     if (pc) for (p = b + nt->OptionalHeader.BaseOfCode, e = p + nt->OptionalHeader.SizeOfCode - 5; p < e; p++)
         if (*p == 0xE8 && p + 5 + *(int *)(p + 1) == pc) { call = p; n++; }
     lg("view window %p, camera %p (%d calls), 2D %p %p", pv, pc, n, pp, pi);
-    if (!pv || n != 1 || !pp || !pi) { cfg.uiscale = 1; cfg.widefov = 0; lg("unknown game version: interface and field of view left alone"); return; }
+    if (!pv || n != 1 || !pp || !pi) { cfg.uisize = 0; cfg.menukey = 0; lg("unknown game version: interface and field of view left alone"); return; }
     patch_hud();
     g_rw = *(BYTE ***)(pp + 24);
     *(void **)&rSetViewWindow = detour(pv, 8, hSetViewWindow);
@@ -445,25 +462,23 @@ static void *g_dev; static void **g_devfn;      /* Direct3D device and its origi
 static int g_nogpu;
 #define DEV(n, ...) ((HRESULT (WINAPI *)(void *, __VA_ARGS__))g_devfn[n])
 #define DEV0(n) ((HRESULT (WINAPI *)(void *))g_devfn[n])
-static int gpu_draw(void)
+static int gpu_rect(Surf *target, int tw, int th, Surf *tex, int xw, int xh, const RECT *r, const float *to, int smooth)
 {
     static const DWORD rs[][2] = { {7,0},{8,3},{9,2},{14,0},{15,0},{19,2},{20,6},{22,1},{27,1},{28,0},{29,0},{41,0},{52,0},{136,1},{137,0},{128,0} };
     static const DWORD ts[][2] = { {1,2},{2,2},{4,2},{5,2},{11,0},{13,3},{14,3},{18,1},{24,0} };
-    struct { float x, y, z, w, u, v; } q[4]; struct { DWORD x, y, w, h; float n, f; } vp; Surf *rt = NULL; DWORD block = 0; RECT r = ov.dirty, all; HRESULT hr; int i;
+    struct { float x, y, z, w, u, v; } q[4]; struct { DWORD x, y, w, h; float n, f; } vp; Surf *rt = NULL; DWORD block = 0; HRESULT hr; int i;
     if (DEV(9, Surf **)(g_dev, &rt) != DD_OK || !rt) return 0;
-    rt->lpVtbl->Release(rt); if (rt != ov.target) return 0;
-    SetRect(&all, 0, 0, ov.w, ov.h); InflateRect(&r, 1, 1); IntersectRect(&r, &r, &all);         /* one empty pixel around */
-    if (rBlt(ov.tex, &r, ov.s, &r, DDBLT_WAIT, NULL) != DD_OK) return 0;
+    rt->lpVtbl->Release(rt); if (rt != target) return 0;
     if (DEV(42, DWORD, DWORD *)(g_dev, 1, &block) != DD_OK) return 0;                               /* all states */
-    vp.x = vp.y = 0; vp.w = ov.tw; vp.h = ov.th; vp.n = 0; vp.f = 1; DEV(13, void *)(g_dev, &vp);
+    vp.x = vp.y = 0; vp.w = tw; vp.h = th; vp.n = 0; vp.f = 1; DEV(13, void *)(g_dev, &vp);
     for (i = 0; i < sizeof rs / sizeof *rs; i++) DEV(20, DWORD, DWORD)(g_dev, rs[i][0], rs[i][1]);  /* no depth, fog, light; one / inverse alpha */
     for (i = 0; i < sizeof ts / sizeof *ts; i++) DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, ts[i][0], ts[i][1]);
-    DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 16, cfg.uismooth ? 2 : 1); DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 17, cfg.uismooth ? 2 : 1);
+    DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 16, smooth ? 2 : 1); DEV(37, DWORD, DWORD, DWORD)(g_dev, 0, 17, smooth ? 2 : 1);
     DEV(37, DWORD, DWORD, DWORD)(g_dev, 1, 1, 1); DEV(37, DWORD, DWORD, DWORD)(g_dev, 1, 4, 1);
-    DEV(35, DWORD, Surf *)(g_dev, 0, ov.tex);
+    DEV(35, DWORD, Surf *)(g_dev, 0, tex);
     for (i = 0; i < 4; i++) {
-        float x = (float)(i == 1 || i == 3 ? r.right : r.left), y = (float)(i > 1 ? r.bottom : r.top);
-        q[i].x = x * ov.tw / ov.w - 0.5f; q[i].y = y * ov.th / ov.h - 0.5f; q[i].z = 0; q[i].w = 1; q[i].u = x / ov.xw; q[i].v = y / ov.xh;
+        q[i].x = to[i & 1 ? 2 : 0] - 0.5f; q[i].y = to[i > 1 ? 3 : 1] - 0.5f; q[i].z = 0; q[i].w = 1;
+        q[i].u = (float)(i & 1 ? r->right : r->left) / xw; q[i].v = (float)(i > 1 ? r->bottom : r->top) / xh;
     }
     hr = DEV(25, DWORD, DWORD, void *, DWORD, DWORD)(g_dev, 5, 0x104, q, 4, 0);
     if (hr != DD_OK && DEV0(5)(g_dev) == DD_OK) {                                                    /* outside of a scene */
@@ -473,7 +488,15 @@ static int gpu_draw(void)
     if (hr != DD_OK) lg("interface drawing failed %08lX", hr);
     return hr == DD_OK;
 }
-static Surf *gpu_texture(int w, int h)
+static int gpu_draw(void)
+{
+    RECT r = ov.dirty, all; float to[4];
+    SetRect(&all, 0, 0, ov.w, ov.h); InflateRect(&r, 1, 1); IntersectRect(&r, &r, &all);         /* one empty pixel around */
+    if (rBlt(ov.tex, &r, ov.s, &r, DDBLT_WAIT, NULL) != DD_OK) return 0;
+    to[0] = (float)r.left * ov.tw / ov.w; to[2] = (float)r.right * ov.tw / ov.w; to[1] = (float)r.top * ov.th / ov.h; to[3] = (float)r.bottom * ov.th / ov.h;
+    return gpu_rect(ov.target, ov.tw, ov.th, ov.tex, ov.xw, ov.xh, &r, to, cfg.uismooth);
+}
+static Surf *gpu_texture(int w, int h, int *xw, int *xh)
 {
     DDSURFACEDESC2 d; Surf *t = NULL; HRESULT hr;
     memset(&d, 0, sizeof d); d.dwSize = sizeof d; d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
@@ -484,8 +507,8 @@ static Surf *gpu_texture(int w, int h)
     d.ddpfPixelFormat.dwRBitMask = 0xFF0000; d.ddpfPixelFormat.dwGBitMask = 0xFF00; d.ddpfPixelFormat.dwBBitMask = 0xFF; d.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
     hr = rCreateSurface(g_dd, &d, &t, NULL);
     if (hr != DD_OK) { d.ddsCaps.dwCaps = DDSCAPS_TEXTURE; hr = rCreateSurface(g_dd, &d, &t, NULL); }
-    if (hr != DD_OK) { lg("interface texture %lux%lu failed %08lX", d.dwWidth, d.dwHeight, hr); g_nogpu = 1; return NULL; }
-    ov.xw = d.dwWidth; ov.xh = d.dwHeight;
+    if (hr != DD_OK) { lg("interface texture %lux%lu failed %08lX", d.dwWidth, d.dwHeight, hr); return NULL; }
+    *xw = d.dwWidth; *xh = d.dwHeight;
     return t;
 }
 
@@ -510,7 +533,7 @@ static int ov_prepare(Surf *target, const DDSURFACEDESC2 *td)
     d.dwWidth = w; d.dwHeight = h; d.ddpfPixelFormat = td->ddpfPixelFormat;
     d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
     if (!g_dd) return 0;
-    if (ov.tw == g_gw && ov.th == g_gh && w != ov.tw && !g_nogpu && g_dev && td->ddpfPixelFormat.dwRBitMask == 0xFF0000 && (ov.tex = gpu_texture(w, h)) != NULL) {
+    if (ov.tw == g_gw && ov.th == g_gh && w != ov.tw && !g_nogpu && g_dev && td->ddpfPixelFormat.dwRBitMask == 0xFF0000 && (ov.tex = gpu_texture(w, h, &ov.xw, &ov.xh)) != NULL) {
         d.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS; d.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
     }
     if (rCreateSurface(g_dd, &d, &ov.s, NULL) != DD_OK) { ov.s = NULL; ov_drop(); return 0; }
@@ -594,6 +617,142 @@ static int batch(Surf *dst, RECT *dr, Surf *src, RECT *sr, DWORD f, DDBLTFX *fx)
     return 1;
 }
 
+/* ---- menu over the running game ------------------------------------------------------------------------ */
+/* A list of entries; so far only the field of view. Up/Down selects, Left/Right changes, Backspace resets. */
+static struct { int open, sel, dirty; double held; Surf *tex; int w, h, xw, xh; } mn;
+typedef struct { const wchar_t *de, *en; void (*step)(int dir); void (*reset)(void); void (*text)(wchar_t *, int); double (*pos)(void); } Entry;
+
+static int fov_lo(void) { return max(60, (int)(fov_auto() + 0.5) - 30); }
+static int fov_hi(void) { return min(150, (int)(fov_auto() + 0.5) + 20); }
+static void fov_step(int dir) { int a = (int)(fov_auto() + 0.5), v = (cfg.fov ? cfg.fov : a) + dir; v = max(fov_lo(), min(fov_hi(), v)); cfg.fov = v == a ? 0 : v; fov_apply(); }
+static void fov_reset(void) { cfg.fov = 0; fov_apply(); }
+static void fov_text(wchar_t *t, int n) { swprintf_s(t, n, cfg.fov ? L"%d\u00B0" : cfg.german ? L"%d\u00B0  Standard" : L"%d\u00B0  default", (int)(fov_now() + 0.5)); }
+static double fov_pos(void) { return (fov_now() - fov_lo()) / (fov_hi() - fov_lo()); }
+static const Entry g_entries[] = { { L"Sichtfeld", L"Field of view", fov_step, fov_reset, fov_text, fov_pos } };
+#define ENTRIES (int)(sizeof g_entries / sizeof *g_entries)
+
+static void menu_drop(void) { if (mn.tex) mn.tex->lpVtbl->Release(mn.tex); mn.tex = NULL; mn.dirty = 1; }
+
+static void menu_save(void)
+{
+    char t[16]; sprintf_s(t, sizeof t, "%d", cfg.fov);
+    g_saved = cfg.fov;
+    lg("field of view %d saved: %d", cfg.fov, WritePrivateProfileStringA("Display", "Fov", t, g_ini));
+}
+
+static void menu_keys(void)
+{
+    static const int vk[5] = { VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_BACK }; static int was[6]; int now_[6], i; double t = now();
+    if (!cfg.menukey) return;
+    if (GetForegroundWindow() != g_wnd) { memset(was, 0, sizeof was); return; }
+    for (i = 0; i < 5; i++) now_[i] = (GetAsyncKeyState(vk[i]) & 0x8000) != 0;
+    now_[5] = (GetAsyncKeyState(cfg.menukey) & 0x8000) != 0;
+    if (now_[5] && !was[5]) { mn.open = !mn.open; mn.dirty = 1; }
+    if (mn.open) {
+        const Entry *e = &g_entries[mn.sel];
+        for (i = 0; i < 2; i++) if (now_[i]) {
+            if (!was[i]) { e->step(i ? 1 : -1); mn.held = t + 350; mn.dirty = 1; }
+            else if (t >= mn.held) { e->step(i ? 1 : -1); mn.held = t + 45; mn.dirty = 1; }
+        }
+        if (now_[2] && !was[2]) { mn.sel = (mn.sel + ENTRIES - 1) % ENTRIES; mn.dirty = 1; }
+        if (now_[3] && !was[3]) { mn.sel = (mn.sel + 1) % ENTRIES; mn.dirty = 1; }
+        if (now_[4] && !was[4]) { e->reset(); mn.dirty = 1; }
+    }
+    if (cfg.fov != g_saved && !now_[0] && !now_[1]) menu_save();     /* at once, the game may be closed with the menu open */
+    memcpy(was, now_, sizeof was);
+}
+
+static void menu_box(HDC dc, int l, int t, int r, int b, COLORREF c) { RECT q; HBRUSH h = CreateSolidBrush(c); SetRect(&q, l, t, r, b); FillRect(dc, &q, h); DeleteObject(h); }
+
+/* Paints the menu with GDI and hands it to the graphics card as a texture. */
+static int menu_paint(void)
+{
+    BITMAPINFO bi; HDC dc; HBITMAP bm; DWORD *px; HFONT big, small_; DDSURFACEDESC2 d; Surf *sys = NULL; RECT r; wchar_t t[96]; int i, x, y, ok = 0;
+    double u = g_gh / 1080.0; int pad = (int)(22 * u + 0.5), row = (int)(46 * u + 0.5), line = max(1, (int)(2 * u + 0.5)), w = (int)(760 * u), h = pad * 2 + row * ENTRIES + (int)(34 * u);
+    memset(&bi, 0, sizeof bi); bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    dc = CreateCompatibleDC(NULL); bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (!dc || !bm) { if (dc) DeleteDC(dc); return 0; }
+    SelectObject(dc, bm); SetBkMode(dc, TRANSPARENT);
+    big = CreateFontW(-(int)(27 * u), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Palatino Linotype");
+    small_ = CreateFontW(-(int)(18 * u), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Palatino Linotype");
+    menu_box(dc, 0, 0, w, h, RGB(178, 164, 132)); menu_box(dc, line, line, w - line, h - line, RGB(8, 10, 20));
+    for (i = 0; i < ENTRIES; i++) {
+        int top = pad + row * i, x0 = (int)(250 * u), x1 = (int)(540 * u), mid = top + row / 2, bh = (int)(7 * u), k = x0 + (int)((x1 - x0) * g_entries[i].pos());
+        COLORREF c = i == mn.sel ? RGB(238, 226, 196) : RGB(150, 142, 122);
+        SelectObject(dc, big); SetTextColor(dc, c);
+        SetRect(&r, pad, top, x0, top + row); DrawTextW(dc, cfg.german ? g_entries[i].de : g_entries[i].en, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        menu_box(dc, x0, mid - bh, x1, mid + bh, RGB(178, 164, 132)); menu_box(dc, x0 + line, mid - bh + line, x1 - line, mid + bh - line, RGB(0, 0, 0));
+        menu_box(dc, k - bh, mid - bh * 2, k + bh, mid + bh * 2, RGB(8, 10, 20)); menu_box(dc, k - bh + line, mid - bh * 2 + line, k + bh - line, mid + bh * 2 - line, i == mn.sel ? RGB(46, 214, 206) : RGB(110, 130, 130));
+        g_entries[i].text(t, 96); SetRect(&r, x1 + pad, top, w - pad / 2, top + row); DrawTextW(dc, t, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+    { wchar_t key[24] = L""; LONG sc = MapVirtualKeyW(cfg.menukey, 0) << 16; GetKeyNameTextW(sc, key, 24);
+      swprintf_s(t, 96, cfg.german ? L"\u2190 \u2192  \u00E4ndern        R\u00FCcktaste  Standard        %s  schlie\u00DFen" : L"\u2190 \u2192  change        Backspace  default        %s  close", key); }
+    SelectObject(dc, small_); SetTextColor(dc, RGB(120, 190, 190)); SetRect(&r, pad, h - pad - (int)(24 * u), w - pad, h - pad / 2); DrawTextW(dc, t, -1, &r, DT_CENTER | DT_SINGLELINE);
+    GdiFlush();
+    if (!mn.tex || mn.w != w || mn.h != h) { menu_drop(); mn.w = w; mn.h = h; mn.tex = gpu_texture(w, h, &mn.xw, &mn.xh); }
+    memset(&d, 0, sizeof d); d.dwSize = sizeof d; d.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT; d.dwWidth = w; d.dwHeight = h;
+    d.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY; d.ddpfPixelFormat.dwSize = sizeof d.ddpfPixelFormat; d.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+    d.ddpfPixelFormat.dwRGBBitCount = 32; d.ddpfPixelFormat.dwRBitMask = 0xFF0000; d.ddpfPixelFormat.dwGBitMask = 0xFF00; d.ddpfPixelFormat.dwBBitMask = 0xFF; d.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
+    if (mn.tex && rCreateSurface(g_dd, &d, &sys, NULL) == DD_OK) {
+        memset(&d, 0, sizeof d); d.dwSize = sizeof d;
+        if (rLock(sys, NULL, &d, DDLOCK_WAIT, NULL) == DD_OK) {
+            for (y = 0; y < h; y++) for (x = 0; x < w; x++) {      /* 85 % opaque, colours multiplied for the blending in use */
+                DWORD c = px[y * w + x]; int e = max((c >> 16) & 255, max((c >> 8) & 255, c & 255)), a = 217 + e * 38 / 255;
+                ((DWORD *)((BYTE *)d.lpSurface + y * d.lPitch))[x] = (DWORD)a << 24 | ((c >> 16) & 255) * a / 255 << 16 | ((c >> 8) & 255) * a / 255 << 8 | (c & 255) * a / 255;
+            }
+            rUnlock(sys, NULL); SetRect(&r, 0, 0, w, h); ok = rBlt(mn.tex, &r, sys, &r, DDBLT_WAIT, NULL) == DD_OK;
+        }
+        sys->lpVtbl->Release(sys);
+    }
+    DeleteObject(big); DeleteObject(small_); DeleteDC(dc); DeleteObject(bm);
+    return ok;
+}
+
+static void menu_draw(Surf *target)
+{
+    RECT r; float to[4];
+    if (!mn.open || !g_dev) return;
+    if (mn.dirty) { if (!menu_paint()) { lg("menu could not be painted"); mn.open = 0; return; } mn.dirty = 0; }
+    SetRect(&r, 0, 0, mn.w, mn.h); to[0] = (float)((g_gw - mn.w) / 2); to[1] = (float)(g_gh - mn.h - g_gh / 14); to[2] = to[0] + mn.w; to[3] = to[1] + mn.h;
+    if (!gpu_rect(target, g_gw, g_gh, mn.tex, mn.xw, mn.xh, &r, to, 0)) { lg("menu could not be drawn"); mn.open = 0; }
+}
+
+/* While the menu is open the game must not see the keys used by it (the arrow keys are its default for walking). */
+static int menu_key(DWORD dik) { return mn.open && (dik == 0xCB || dik == 0xCD || dik == 0xC8 || dik == 0xD0 || dik == 0x0E); }
+typedef struct { DWORD ofs, data, time, seq; } KeyEvent;
+static void *g_keyboard;
+static HRESULT (WINAPI *rGetDeviceState)(void *, DWORD, BYTE *);
+static HRESULT WINAPI hGetDeviceState(void *d, DWORD n, BYTE *p)
+{
+    HRESULT hr = rGetDeviceState(d, n, p); DWORD i;
+    if (hr >= 0 && d == g_keyboard && p) for (i = 0; i < n; i++) if (menu_key(i)) p[i] = 0;
+    return hr;
+}
+static HRESULT (WINAPI *rGetDeviceData)(void *, DWORD, KeyEvent *, DWORD *, DWORD);
+static HRESULT WINAPI hGetDeviceData(void *d, DWORD size, KeyEvent *e, DWORD *n, DWORD f)
+{
+    HRESULT hr = rGetDeviceData(d, size, e, n, f); DWORD i;
+    if (hr >= 0 && d == g_keyboard && e && n && size >= sizeof *e)
+        for (i = 0; i < *n; i++) { KeyEvent *k = (KeyEvent *)((BYTE *)e + i * size); if (menu_key(k->ofs)) k->data = 0; }     /* pressed -> released */
+    return hr;
+}
+static HRESULT (WINAPI *rCreateDeviceEx)(void *, const GUID *, const GUID *, void **, void *);
+static HRESULT WINAPI hCreateDeviceEx(void *s, const GUID *g, const GUID *i, void **o, void *u)
+{
+    HRESULT hr = rCreateDeviceEx(s, g, i, o, u);
+    if (hr >= 0 && g->Data1 == 0x6F1D2B61) {                 /* GUID_SysKeyboard */
+        g_keyboard = *o; vhook(*o, 9, (void **)&rGetDeviceState, hGetDeviceState, "GetDeviceState"); vhook(*o, 10, (void **)&rGetDeviceData, hGetDeviceData, "GetDeviceData");
+    }
+    return hr;
+}
+static HRESULT (WINAPI *rDirectInputCreateEx)(HINSTANCE, DWORD, const GUID *, void **, void *);
+static HRESULT WINAPI hDirectInputCreateEx(HINSTANCE h, DWORD v, const GUID *i, void **o, void *u)
+{
+    HRESULT hr = rDirectInputCreateEx(h, v, i, o, u);
+    if (hr >= 0) vhook(*o, 9, (void **)&rCreateDeviceEx, hCreateDeviceEx, "CreateDeviceEx");
+    return hr;
+}
+
 /* ---- DirectDraw surface hooks -------------------------------------------------------------------------- */
 static HRESULT WINAPI hLock(Surf *s, RECT *r, DDSURFACEDESC2 *d, DWORD f, HANDLE h) { if (s == ov.target) flush(); return rLock(s, r, d, f, h); }
 static HRESULT WINAPI hGetDC(Surf *s, HDC *d) { if (s == ov.target) flush(); return rGetDC(s, d); }
@@ -605,6 +764,7 @@ static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX 
     if (cfg.fasttext && batch(s, d, q, r, f, fx)) return DD_OK;
     flush();
     if (s == g_primary && q) {
+        menu_keys(); menu_draw(q);
         hr = rBlt(s, cfg.borderless && g_gw > 0 ? &g_view : d, q, r, f, fx);
         frame();
         return hr;
@@ -648,7 +808,6 @@ static void wrap_device(void *dev)
         if (draws(n)) { *c++ = 0xE8; *(DWORD *)c = (DWORD)((BYTE *)flush - (c + 4)); c += 4; }
         *c++ = 0xFF; *c++ = 0x25; *(void ***)c = real + n; c += 4;
     }
-    g_dev = dev; g_devfn = real;
     lg("device table: %d entries", n);
     if (n < 49) { VirtualFree(own, 0, MEM_RELEASE); cfg.fasttext = 0; return; }
     VirtualProtect(own, 4096, PAGE_EXECUTE_READWRITE, &o);
@@ -660,7 +819,7 @@ static HRESULT WINAPI hCreateDevice(void *s, const GUID *g, Surf *t, void **o)
 {
     HRESULT hr = rCreateDevice(s, g, t, o);
     lg("Direct3D device %08lX -> %08lX", g->Data1, hr);
-    if (hr == DD_OK && cfg.fasttext) wrap_device(*o);
+    if (hr == DD_OK) { g_dev = *o; g_devfn = *(void ***)*o; menu_drop(); if (cfg.fasttext) wrap_device(*o); }
     return hr;
 }
 
@@ -748,6 +907,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     iat("USER32.dll", "SendMessageA", hSendMessage, &rSendMessage);
     patch_tables();
     patch_picture();
+    if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
     return TRUE;
 }
