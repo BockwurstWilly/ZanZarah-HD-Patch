@@ -21,7 +21,8 @@ namespace ZanZarahHD
     {
         public const string Launcher = "ZanZarahHD.exe", SetupName = "ZanZarahHD_Setup.exe", Own = @"System\ZanZarahHD";
         const string GameHash = "1e90cb72ab83c88c74bf3488d9c9e56dd9fd18abf6e66c4fe98f375b9f6e2cdc";      // zanthp.exe 1.010 as Steam delivers it
-        const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZanZarahHD";
+        // tests use an entry of their own (see Links), so they never touch a real installation
+        static readonly string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZanZarahHD" + (Links.Testing ? "_Test" : "");
         const string Ini = @"System\ZanZarahHD.ini", Cfg = @"Configs\game.cfg";
         static readonly string[] Made = { @"System\ZanZarahHD.log", @"System\ZanZarahHD_motion.csv", @"System\ZanZarahHD.ini.new", @"Configs\game.cfg.new" };    // written while playing or by the launcher
 

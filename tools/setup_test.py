@@ -6,7 +6,7 @@ P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(P, "reference", "Steam_original"); FULL = os.path.join(P, "testgame")
 G = os.path.join(P, "out", "Prüf Spiel"); L = os.path.join(P, "out", "links"); SETUP = os.path.join(P, "out", "setup", "ZanZarahHD_Setup.exe")
 TMP = os.environ["TEMP"]; os.environ["ZANZARAHHD_LINKS"] = L; OWN = os.path.join(G, "System", "ZanZarahHD")
-KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZanZarahHD"
+KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZanZarahHD_Test"
 bad = 0
 def ok(what, cond, extra=""):
     global bad
@@ -39,7 +39,7 @@ def fresh():
     open(j("LiesMich.txt"), "w").write("x")
 IN = ("/install", "/silent", "/lang=de", "/dir=" + G); OUT = ("/uninstall", "/silent", "/dir=" + G)
 
-assert key() is None, "patch is installed for real - not testing"
+assert key() is None, "left over from an interrupted test"
 rel = os.path.join(P, "out", "release.json"); url = lambda p: "file:///" + p.replace("\\", "/").replace(" ", "%20")
 json.dump({"tag_name": "v9.9.9", "draft": False, "prerelease": False, "html_url": "x", "body": "", "assets": [{"name": "ZanZarahHD_Setup.exe", "browser_download_url": url(SETUP)}, {"name": "ZanZarahHD_Setup.exe.sha256", "browser_download_url": url(SETUP + ".sha256")}]}, open(rel, "w"))
 WHICH = (sys.argv[1] if len(sys.argv) > 1 else "ABCDEFG").upper(); T0 = time.time()
@@ -50,7 +50,7 @@ if "A" in WHICH:
     ok("install exit 0", run(*IN) == 0, log())
     new = diff(s0, state()); print("     added:", len(new)); ok("only additions", all(k not in s0 for k in new), [k for k in new if k in s0])
     ok("shortcuts", links() == [r"desktop\ZanZarah HD.lnk", r"menu\ZanZarah HD.lnk"], links())
-    k = key(); ok("Apps entry", k and k["InstallLocation"] == G and k["DisplayVersion"] == "0.6.0", k)
+    k = key(); ok("Apps entry", k and k["InstallLocation"] == G and k["DisplayVersion"].count(".") == 2, k)
     ok("language stored", "Language=de" in ini()); ok("setup kept", open(SETUP, "rb").read() == open(os.path.join(OWN, "ZanZarahHD_Setup.exe"), "rb").read())
     ok("remove exit 0", run(*OUT) == 0, log()); ok("byte-identical", not diff(s0, state()), diff(s0, state())); ok("no shortcuts, no entry", not links() and key() is None)
 

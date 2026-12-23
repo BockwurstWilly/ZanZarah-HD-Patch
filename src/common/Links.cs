@@ -10,6 +10,7 @@ namespace ZanZarahHD
         const string Name = "ZanZarah HD.lnk";
 
         // ZANZARAHHD_LINKS=<folder> redirects both places for tests
+        public static bool Testing { get { return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ZANZARAHHD_LINKS")); } }
         static string Place(Environment.SpecialFolder f, string test)
         {
             var env = Environment.GetEnvironmentVariable("ZANZARAHHD_LINKS");

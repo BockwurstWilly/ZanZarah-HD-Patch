@@ -11,7 +11,9 @@ Das bringt der Patch: Auflösung des Bildschirms bis 4K und Breitbild ohne Verze
 flüssiges Bild mit dem Takt des Bildschirms, gleichmäßige Maus, höchste Details, WASD, 3D-Ton für Kopfhörer oder
 Surround, kein alter Startdialog, Fehlerkorrekturen.
 
-Windows kann beim ersten Start vor einem unbekannten Herausgeber warnen, weil das Setup nicht signiert ist.
+Windows kann beim ersten Start vor einem unbekannten Herausgeber warnen, weil das Setup nicht signiert ist: "Weitere
+Informationen", dann "Trotzdem ausführen". Meldet Windows 11 eine Richtlinie der Anwendungssteuerung, blockiert Smart App
+Control das Setup (Windows-Sicherheit, App- und Browsersteuerung).
 
 
 ZanZarah HD Patch - unofficial fan patch for "ZanZarah: The Hidden Portal" (Steam, version 1.010)
@@ -27,4 +29,6 @@ What it does: your screen's resolution up to 4K and undistorted widescreen, shar
 at your screen's refresh rate, even mouse movement, highest details, WASD, 3D sound for headphones or surround, no old
 start dialog, bug fixes.
 
-Windows may warn about an unknown publisher at the first start because the setup is not signed.
+Windows may warn about an unknown publisher at the first start because the setup is not signed: "More info", then "Run
+anyway". If Windows 11 mentions an application control policy, Smart App Control blocks the setup (Windows Security, App &
+browser control).
