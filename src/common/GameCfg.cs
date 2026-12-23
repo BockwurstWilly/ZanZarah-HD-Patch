@@ -72,13 +72,16 @@ namespace ZanZarahHD
         public bool WalksWithWasd { get { return Walks(Wasd); } }
         public bool WalksWithArrows { get { return Walks(Arrows); } }
 
-        // Changes the arrow keys to WASD. False, and nothing changed, if the player uses other keys or needs one of the four elsewhere.
-        public bool SetWasd()
+        // Switches between the arrow keys and WASD. False, and nothing changed, if the player uses other keys or needs one of the four elsewhere.
+        public bool SetWasd() { return Switch(Arrows, Wasd); }
+        public bool SetArrows() { return Switch(Wasd, Arrows); }
+
+        bool Switch(int[] from, int[] to)
         {
-            if (WalksWithWasd) return true;
-            if (!WalksWithArrows) return false;
-            for (int n = 4; n < Bindings; n++) foreach (int k in Wasd) if (IsKey(n, k)) return false;
-            for (int n = 0; n < 4; n++) Put(bindings + n * BindingSize + 8, Wasd[n]);
+            if (Walks(to)) return true;
+            if (!Walks(from)) return false;
+            for (int n = 4; n < Bindings; n++) foreach (int k in to) if (IsKey(n, k)) return false;
+            for (int n = 0; n < 4; n++) Put(bindings + n * BindingSize + 8, to[n]);
             return true;
         }
 
