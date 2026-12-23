@@ -11,7 +11,7 @@
    - FastText:    the game draws every letter with its own DirectDraw blit from system to video memory
                   (about 0.27 ms each). These blits are composed in system memory and uploaded once.
    - KeepRunning: losing the focus made the game restart from the startup menu; it now just pauses.
-   - FpsLimit:    frame rate cap (the windowed path has no vertical sync).
+   - FpsLimit:    frame rate cap (the windowed path has no vertical sync), by default the refresh rate of the screen.
    - Sound:       the game's best sound setting asks DirectSound for HRTF, which current Windows no longer delivers;
                   DSOAL + OpenAL Soft (folder ZanZarahHD) take its place, for headphones (HRTF) or speakers.
    - Controls:    WASD and a mouse that is not inverted as defaults, where the player has not chosen anything yet.
@@ -49,6 +49,20 @@ static void lg(const char *f, ...)
     fputc('\n', g_log); fflush(g_log);
 }
 
+/* FpsLimit: "Monitor" (or no entry) = refresh rate of the main screen, a number = that rate, 0 = no limit.
+   Windows cuts rates like 59.94 and 143.98 off to 59 and 143. */
+static int fps_limit(const char *ini)
+{
+    char s[16]; DEVMODEA d; int f;
+    GetPrivateProfileStringA("Display", "FpsLimit", "Monitor", s, sizeof s, ini);
+    if (s[0] >= '0' && s[0] <= '9') { f = atoi(s); return f <= 1000 ? f : 60; }
+    ZeroMemory(&d, sizeof d); d.dmSize = sizeof d;
+    if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &d)) return 60;
+    f = (int)d.dmDisplayFrequency;
+    if (f == 59 || f == 74 || f == 119 || f == 143 || f == 164 || f == 239) f++;
+    return f >= 30 && f <= 1000 ? f : 60;                      /* 0 and 1 mean "default of the hardware" */
+}
+
 static void load_settings(HINSTANCE self)
 {
     char ini[MAX_PATH], *p;
@@ -73,12 +87,11 @@ static void load_settings(HINSTANCE self)
     { char o[16]; GetPrivateProfileStringA("Sound", "Output", "Windows", o, sizeof o, ini);
       cfg.sound = !lstrcmpiA(o, "Headphones") ? 1 : !lstrcmpiA(o, "Speakers") ? 2 : 0; }
     strcpy_s(g_ini, sizeof g_ini, ini);
-    cfg.fps         = GetPrivateProfileIntA("Display", "FpsLimit", 60, ini);
+    cfg.fps         = fps_limit(ini);
     cfg.keeprunning = GetPrivateProfileIntA("Display", "KeepRunning", 1, ini);
     cfg.fasttext    = GetPrivateProfileIntA("Display", "FastText", 1, ini);
     cfg.log         = GetPrivateProfileIntA("Debug", "Log", 0, ini);
     cfg.motion      = GetPrivateProfileIntA("Debug", "Motion", 0, ini);
-    if (cfg.fps < 0 || cfg.fps > 1000) cfg.fps = 60;
     if (cfg.log) { strcpy_s(p + 1, MAX_PATH - (p + 1 - ini), "ZanZarahHD.log"); fopen_s(&g_log, ini, "w"); }
 }
 
