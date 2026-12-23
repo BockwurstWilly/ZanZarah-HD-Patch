@@ -12,6 +12,8 @@
                   (about 0.27 ms each). These blits are composed in system memory and uploaded once.
    - KeepRunning: losing the focus made the game restart from the startup menu; it now just pauses.
    - FpsLimit:    frame rate cap (the windowed path has no vertical sync).
+   - Sound:       the game's best sound setting asks DirectSound for HRTF, which current Windows no longer delivers;
+                  DSOAL + OpenAL Soft (folder ZanZarahHD) take its place, for headphones (HRTF) or speakers.
 
    Copyright 2026 BockwurstWilly - PolyForm Noncommercial License 1.0.0 */
 #define WIN32_LEAN_AND_MEAN
@@ -30,7 +32,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -66,6 +68,8 @@ static void load_settings(HINSTANCE self)
     cfg.clearfix    = GetPrivateProfileIntA("Fixes", "ClearPicture", 1, ini);
     { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
       cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
+    { char o[16]; GetPrivateProfileStringA("Sound", "Output", "Windows", o, sizeof o, ini);
+      cfg.sound = !lstrcmpiA(o, "Headphones") ? 1 : !lstrcmpiA(o, "Speakers") ? 2 : 0; }
     strcpy_s(g_ini, sizeof g_ini, ini);
     cfg.fps         = GetPrivateProfileIntA("Display", "FpsLimit", 60, ini);
     cfg.keeprunning = GetPrivateProfileIntA("Display", "KeepRunning", 1, ini);
@@ -1041,6 +1045,44 @@ static void patch_restart(void)
     lg("restart on focus loss disabled at %p", p + 17);
 }
 
+/* ---- sound --------------------------------------------------------------------------------------------- */
+/* Loads DSOAL from the folder ZanZarahHD before Miles asks for "DSOUND.DLL": Windows then hands out the module that is
+   already there. The files are kept out of the game folder so that Output=Windows really means the sound of Windows. */
+static void sound_start(void)
+{
+    static int done; wchar_t dir[MAX_PATH], f[MAX_PATH], *p; HMODULE self, al, ds;
+    if (done++) return;
+    if (GetModuleHandleW(L"dsound.dll")) { lg("sound: DirectSound is already loaded, left alone"); return; }
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)sound_start, &self);
+    if (!GetModuleFileNameW(self, dir, MAX_PATH - 40) || (p = wcsrchr(dir, L'\\')) == NULL) return;
+    wcscpy_s(p + 1, MAX_PATH - (p + 1 - dir), L"ZanZarahHD\\");
+    swprintf_s(f, MAX_PATH, L"%s%s", dir, cfg.sound == 1 ? L"headphones.ini" : L"speakers.ini");
+    SetEnvironmentVariableW(L"ALSOFT_CONF", f);
+    swprintf_s(f, MAX_PATH, L"%sdsoal-aldrv.dll", dir); al = LoadLibraryExW(f, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!al) { lg("sound: dsoal-aldrv.dll not loaded (error %lu), sound of Windows", GetLastError()); return; }
+    swprintf_s(f, MAX_PATH, L"%sdsound.dll", dir); ds = LoadLibraryExW(f, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!ds) { lg("sound: dsound.dll not loaded (error %lu), sound of Windows", GetLastError()); return; }
+    lg("sound: DSOAL at %p for %s", ds, cfg.sound == 1 ? "headphones (HRTF)" : "speakers");
+}
+static int (WINAPI *rMilesStartup)(void);
+static int WINAPI hMilesStartup(void) { sound_start(); return rMilesStartup(); }
+static int (WINAPI *rMilesQuick)(int, int, int, int, int);
+static int WINAPI hMilesQuick(int a, int b, int c, int d, int e) { sound_start(); return rMilesQuick(a, b, c, d, e); }
+
+/* The game translates its sound setting (unset as shipped = 2D) into a provider name; 1 = "DirectSound3D 7+ Software - Full". */
+static void patch_sound(void)
+{
+    static const short pat[] = { 0x8B,0x45,0x08, 0x83,0xC4,0x0C, 0x48, 0x74,0x11, 0x48, 0x74,0x07, 0x68 };
+    static const BYTE one[3] = { 0x6A,0x01, 0x58 };     /* push 1; pop eax */
+    BYTE *p = find(pat, sizeof pat / sizeof *pat); DWORD o;
+    if (!p) { lg("sound setting not found: sound left alone"); return; }
+    if (!iat("mss32.dll", "_AIL_startup@0", hMilesStartup, &rMilesStartup)) return;
+    iat("mss32.dll", "_AIL_quick_startup@20", hMilesQuick, &rMilesQuick);
+    VirtualProtect(p, 3, PAGE_EXECUTE_READWRITE, &o); memcpy(p, one, 3); VirtualProtect(p, 3, o, &o);
+    FlushInstructionCache(GetCurrentProcess(), p, 3);
+    lg("3D sound chosen at %p", p);
+}
+
 /* ---- crash report (log only) --------------------------------------------------------------------------- */
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e)
 {
@@ -1093,5 +1135,6 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     patch_edge();
     if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
+    if (cfg.sound) patch_sound();
     return TRUE;
 }
