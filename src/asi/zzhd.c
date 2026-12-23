@@ -30,7 +30,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -63,6 +63,7 @@ static void load_settings(HINSTANCE self)
     cfg.mousefix    = GetPrivateProfileIntA("Fixes", "Mouse", 1, ini);
     cfg.energyfix   = GetPrivateProfileIntA("Fixes", "JumpEnergy", 1, ini);
     cfg.edgefix     = GetPrivateProfileIntA("Fixes", "EdgeModels", 1, ini);
+    cfg.clearfix    = GetPrivateProfileIntA("Fixes", "ClearPicture", 1, ini);
     { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
       cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
     strcpy_s(g_ini, sizeof g_ini, ini);
@@ -435,10 +436,11 @@ static void patch_picture(void)
 #define UNIT (1.0 / 60)
 static struct Spread { void *filter; int n; struct { double left, count; } q[32]; } g_spread[8];
 static float *g_clock;                                              /* game clock: +0x0C = seconds of this picture */
-static float __cdecl mouse_speed(void *filter, float count, float *clock)
+static BYTE *g_first[2];                                            /* return addresses of the two calls for the horizontal axis */
+static float __cdecl mouse_speed(void *filter, float count, float *clock, BYTE *from)
 {
     static int next; struct Spread *m = NULL; int i, k; double dt, sum = 0;
-    if (clock && !IsBadReadPtr(clock, 16) && clock[3] >= 0 && clock[3] < 10) g_clock = clock;   /* the second axis has it overwritten */
+    if (from == g_first[0] || from == g_first[1]) g_clock = clock;  /* the vertical axis comes second and has it overwritten */
     if (!g_clock) return count;
     for (i = 0; i < 8; i++) if (g_spread[i].filter == filter) m = &g_spread[i];
     if (!m) { m = &g_spread[next++ % 8]; m->filter = filter; m->n = 0; }
@@ -461,11 +463,12 @@ __declspec(naked) static void hFilter(void)                         /* thiscall 
 {
     __asm {
         push ecx
+        push dword ptr [esp+4]
         push dword ptr [ebp+8]
-        push dword ptr [esp+12]
+        push dword ptr [esp+16]
         push ecx
         call mouse_speed
-        add esp, 12
+        add esp, 16
         pop ecx
         fstp dword ptr [esp+4]
         jmp g_filter
@@ -482,6 +485,7 @@ static void patch_mouse(void)
         if (*p == 0xE8 && p + 5 + *(int *)(p + 1) == g_filter && n < 8) call[n++] = p;
     lg("mouse filter %p, %d of 4 places", g_filter, n);
     if (n != 4) return;
+    g_first[0] = call[0] + 5; g_first[1] = call[2] + 5;
     for (i = 0; i < n; i++) { VirtualProtect(call[i] + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(call[i] + 1) = (DWORD)((BYTE *)hFilter - (call[i] + 5)); VirtualProtect(call[i] + 1, 4, o, &o); }
 }
 
@@ -535,7 +539,7 @@ static int (__cdecl *rInView)(void *cam, const float *sphere);
 static const float *(__cdecl *rAtomicSphere)(BYTE *atomic);
 static int __fastcall hSeen(BYTE *cam, void *edx, const BYTE *sphere)
 {
-    static const BYTE *told[40]; static int n; int i; const float *s, *o = (const float *)(sphere + 4);
+    static const BYTE *told[400]; static int n; int i; const float *s, *o = (const float *)(sphere + 4);
     BYTE *clump = *(BYTE **)(sphere - 0x38), *end, *l;
     if (rSeen(cam, edx, sphere) & 255) return 1;
     if (!clump) return 0;
@@ -544,7 +548,7 @@ static int __fastcall hSeen(BYTE *cam, void *edx, const BYTE *sphere)
         BYTE *atomic = l - 0x40;
         if (!(atomic[2] & 4) || !(s = rAtomicSphere(atomic)) || !rInView(*(void **)(cam + 0x18), s)) continue;
         for (i = 0; i < n && told[i] != clump; i++) ;
-        if (i == n && n < 40) { told[n++] = clump; lg("model kept: tested at %.2f %.2f %.2f r %.2f, really at %.2f %.2f %.2f r %.2f", o[0], o[1], o[2], o[3], s[0], s[1], s[2], s[3]); }
+        if (i == n && n < 400) { told[n++] = clump; lg("model kept: tested at %.2f %.2f %.2f r %.2f, really at %.2f %.2f %.2f r %.2f", o[0], o[1], o[2], o[3], s[0], s[1], s[2], s[3]); }
         return 1;
     }
     return 0;
@@ -632,9 +636,10 @@ static int gpu_rect(Surf *target, int tw, int th, Surf *tex, int xw, int xh, con
 }
 static int gpu_draw(void)
 {
-    RECT r = ov.dirty, all; float to[4];
+    RECT r = ov.dirty, c, all; float to[4];
     SetRect(&all, 0, 0, ov.w, ov.h); InflateRect(&r, 1, 1); IntersectRect(&r, &r, &all);         /* one empty pixel around */
-    if (rBlt(ov.tex, &r, ov.s, &r, DDBLT_WAIT, NULL) != DD_OK) return 0;
+    c = r; InflateRect(&c, 1, 1); IntersectRect(&c, &c, &all);                                 /* smoothing reads one further: must not be an old one */
+    if (rBlt(ov.tex, &c, ov.s, &c, DDBLT_WAIT, NULL) != DD_OK) return 0;
     to[0] = (float)r.left * ov.tw / ov.w; to[2] = (float)r.right * ov.tw / ov.w; to[1] = (float)r.top * ov.th / ov.h; to[3] = (float)r.bottom * ov.th / ov.h;
     return gpu_rect(ov.target, ov.tw, ov.th, ov.tex, ov.xw, ov.xh, &r, to, cfg.uismooth);
 }
@@ -916,6 +921,7 @@ static HRESULT WINAPI hLock(Surf *s, RECT *r, DDSURFACEDESC2 *d, DWORD f, HANDLE
 static HRESULT WINAPI hGetDC(Surf *s, HDC *d) { if (s == ov.target) flush(); return rGetDC(s, d); }
 static HRESULT WINAPI hBltFast(Surf *s, DWORD x, DWORD y, Surf *q, RECT *r, DWORD f) { flush(); return rBltFast(s, x, y, q, r, f); }
 
+static Surf *g_shown;                              /* picture that has just been shown */
 static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX *fx)
 {
     HRESULT hr;
@@ -925,6 +931,7 @@ static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX 
         motion(); menu_keys(); menu_draw(q);
         hr = rBlt(s, cfg.borderless && g_gw > 0 ? &g_view : d, q, r, f, fx);
         frame();
+        g_shown = cfg.clearfix ? q : NULL;
         return hr;
     }
     g_direct++;
@@ -948,6 +955,17 @@ static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX 
    entries jump through the original table: "jmp [original+n*4]", with "call flush" in front where something is drawn.
    The runtime keeps internal functions behind the 49 public ones; they are passed on the same way. */
 #define DEV_MAX 200
+/* Title and main menu paint a 4:3 area and never clear the picture; beside it the last video frame and a trail of the
+   mouse pointer would stay. The picture is cleared once, when the first scene after showing it begins - not right after
+   showing it, because menus take their background from the finished picture. */
+static void __cdecl begin_scene(void)
+{
+    DDBLTFX fx;
+    if (!g_shown) return;
+    memset(&fx, 0, sizeof fx); fx.dwSize = sizeof fx;
+    rBlt(g_shown, NULL, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+    g_shown = NULL;
+}
 static int draws(int n)
 {
     /* BeginScene, EndScene, SetRenderTarget, Clear, Draw(Indexed)Primitive / Strided / VB, Load */
@@ -963,6 +981,7 @@ static void wrap_device(void *dev)
     for (n = 0; n < DEV_MAX; n++) {
         if (IsBadReadPtr(real + n, 4) || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)real[n], &k) || k != m) break;
         own[n] = c;
+        if (n == 5) { *c++ = 0xE8; *(DWORD *)c = (DWORD)((BYTE *)begin_scene - (c + 4)); c += 4; }
         if (draws(n)) { *c++ = 0xE8; *(DWORD *)c = (DWORD)((BYTE *)flush - (c + 4)); c += 4; }
         *c++ = 0xFF; *c++ = 0x25; *(void ***)c = real + n; c += 4;
     }
@@ -1025,10 +1044,14 @@ static void patch_restart(void)
 /* ---- crash report (log only) --------------------------------------------------------------------------- */
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e)
 {
-    static int n; CONTEXT *c = e->ContextRecord;
-    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && n++ < 5)
-        lg("access violation at %08lX (%s %08lX) eax %08lX ecx %08lX edx %08lX esi %08lX edi %08lX", c->Eip,
-           e->ExceptionRecord->ExceptionInformation[0] ? "write" : "read", e->ExceptionRecord->ExceptionInformation[1], c->Eax, c->Ecx, c->Edx, c->Esi, c->Edi);
+    static int n; const CONTEXT *c = e->ContextRecord; const EXCEPTION_RECORD *r = e->ExceptionRecord; int i; DWORD *sp = (DWORD *)c->Esp; char t[400] = "", h[12];
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && n++ < 5) {
+        HMODULE m = NULL; char name[MAX_PATH] = "";
+        GetModuleHandleExA(6, (LPCSTR)r->ExceptionAddress, &m); if (m) GetModuleFileNameA(m, name, sizeof name);
+        for (i = 0; i < 400 && strlen(t) < 330 && !IsBadReadPtr(sp + i, 4); i++) if (sp[i] >= 0x401000 && sp[i] < 0x5A5000) { sprintf_s(h, sizeof h, " %06lX", sp[i]); strcat_s(t, sizeof t, h); }
+        lg("ACCESS VIOLATION at %p (%s+%lX), address %08lX, eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX", r->ExceptionAddress, name, (DWORD)r->ExceptionAddress - (DWORD)m, (DWORD)r->ExceptionInformation[1], c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi);
+        lg("  code addresses on the stack:%s", t);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
