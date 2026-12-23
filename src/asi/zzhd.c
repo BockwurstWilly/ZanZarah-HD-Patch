@@ -8,6 +8,7 @@
                   The 2048 pixel limit of the Direct3D 7 runtime is raised, the field of view follows the aspect
                   ratio (RenderWare view window) and the interface is laid out for a smaller picture and enlarged.
    - Menu:        F9 opens a small menu over the running game (field of view).
+   - SkipStartDialog: the startup dialog of the game stays invisible and is confirmed by itself.
    - FastText:    the game draws every letter with its own DirectDraw blit from system to video memory
                   (about 0.27 ms each). These blits are composed in system memory and uploaded once.
    - KeepRunning: losing the focus made the game restart from the startup menu; it now just pauses.
@@ -33,7 +34,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound, controls; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound, controls, skipdialog; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -76,6 +77,7 @@ static void load_settings(HINSTANCE self)
     cfg.uismooth    = GetPrivateProfileIntA("Display", "UISmooth", 1, ini);
     cfg.fov         = GetPrivateProfileIntA("Display", "Fov", 0, ini); if (cfg.fov) cfg.fov = max(50, min(150, cfg.fov));
     g_saved = cfg.fov;
+    cfg.skipdialog  = GetPrivateProfileIntA("Display", "SkipStartDialog", 1, ini);
     cfg.menukey     = GetPrivateProfileIntA("Display", "MenuKey", VK_F9, ini);
     cfg.controls    = GetPrivateProfileIntA("Input", "ModernDefaults", 1, ini);
     cfg.mousefix    = GetPrivateProfileIntA("Fixes", "Mouse", 1, ini);
@@ -304,6 +306,40 @@ static LRESULT WINAPI hSendMessage(HWND h, UINT m, WPARAM w, LPARAM l)
     LRESULT r = rSendMessage(h, m, w, l);
     if ((m == CB_SETCURSEL || m == CB_GETCURSEL) && GetDlgCtrlID(h) == ID_RESOLUTION && (r == CB_ERR || (m == CB_SETCURSEL && h != done))) { done = h; r = select_resolution(h); }
     return r;
+}
+
+/* The dialog also sets up the game's options, so it still opens, but invisible, and its "Start" is pressed at once.
+   Only the first time, and only if a resolution is selected; otherwise it shows up as usual. */
+#define DIALOG_START 123
+#define ID_START 0x4AE
+static INT_PTR (WINAPI *rDialogBoxParam)(HINSTANCE, LPCSTR, HWND, DLGPROC, LPARAM);
+static DLGPROC g_dialog;
+static BOOL CALLBACK find_resolution(HWND h, LPARAM l)
+{
+    if (GetDlgCtrlID(h) != ID_RESOLUTION) return TRUE;
+    *(int *)l = (int)rSendMessage(h, CB_GETCURSEL, 0, 0);
+    return FALSE;
+}
+static INT_PTR CALLBACK skip_dialog(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    INT_PTR r = g_dialog(h, m, w, l);
+    if (m == WM_INITDIALOG) {
+        HWND start = GetDlgItem(h, ID_START); int sel = CB_ERR;
+        EnumChildWindows(h, find_resolution, (LPARAM)&sel);
+        if (start && sel >= 0) {
+            SetWindowLongA(h, GWL_EXSTYLE, (GetWindowLongA(h, GWL_EXSTYLE) & ~WS_EX_APPWINDOW) | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
+            SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+            PostMessageA(h, WM_COMMAND, MAKEWPARAM(ID_START, BN_CLICKED), (LPARAM)start);
+            lg("startup dialog skipped");
+        } else lg("startup dialog left open: start button %p, resolution %d", start, sel);
+    }
+    return r;
+}
+static INT_PTR WINAPI hDialogBoxParam(HINSTANCE inst, LPCSTR t, HWND parent, DLGPROC proc, LPARAM l)
+{
+    if (t != MAKEINTRESOURCEA(DIALOG_START) || g_dialog) return rDialogBoxParam(inst, t, parent, proc, l);
+    g_dialog = proc;
+    return rDialogBoxParam(inst, t, parent, skip_dialog, l);
 }
 
 /* ---- resolution, field of view and interface size (RenderWare 3.10) ------------------------------------ */
@@ -1179,6 +1215,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
         iat("USER32.dll", "ClipCursor", hClipCursor, &rClipCursor);
     }
     iat("USER32.dll", "SendMessageA", hSendMessage, &rSendMessage);
+    if (cfg.skipdialog && rSendMessage) iat("USER32.dll", "DialogBoxParamA", hDialogBoxParam, &rDialogBoxParam);
     patch_tables();
     patch_picture();
     patch_mouse();
