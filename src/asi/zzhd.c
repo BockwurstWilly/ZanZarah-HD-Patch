@@ -30,7 +30,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -60,6 +60,9 @@ static void load_settings(HINSTANCE self)
     cfg.fov         = GetPrivateProfileIntA("Display", "Fov", 0, ini); if (cfg.fov) cfg.fov = max(50, min(150, cfg.fov));
     g_saved = cfg.fov;
     cfg.menukey     = GetPrivateProfileIntA("Display", "MenuKey", VK_F9, ini);
+    cfg.mousefix    = GetPrivateProfileIntA("Fixes", "Mouse", 1, ini);
+    cfg.energyfix   = GetPrivateProfileIntA("Fixes", "JumpEnergy", 1, ini);
+    cfg.edgefix     = GetPrivateProfileIntA("Fixes", "EdgeModels", 1, ini);
     { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
       cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
     strcpy_s(g_ini, sizeof g_ini, ini);
@@ -67,6 +70,7 @@ static void load_settings(HINSTANCE self)
     cfg.keeprunning = GetPrivateProfileIntA("Display", "KeepRunning", 1, ini);
     cfg.fasttext    = GetPrivateProfileIntA("Display", "FastText", 1, ini);
     cfg.log         = GetPrivateProfileIntA("Debug", "Log", 0, ini);
+    cfg.motion      = GetPrivateProfileIntA("Debug", "Motion", 0, ini);
     if (cfg.fps < 0 || cfg.fps > 1000) cfg.fps = 60;
     if (cfg.log) { strcpy_s(p + 1, MAX_PATH - (p + 1 - ini), "ZanZarahHD.log"); fopen_s(&g_log, ini, "w"); }
 }
@@ -422,6 +426,144 @@ static void patch_picture(void)
     VirtualProtect(call + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(call + 1) = (DWORD)((BYTE *)hCamera - (call + 5)); VirtualProtect(call + 1, 4, o, &o);
 }
 
+/* ---- mouse ---------------------------------------------------------------------------------------------- */
+/* The game takes the mouse counts of one picture as a turning speed, limits that and multiplies it by the time of the
+   picture afterwards. So the turn per count falls with the frame rate (half at 120, a quarter at 240 fps), and while
+   walking a fixed amount is taken off every picture, which swallows slow vertical movement. The counts are handed out as
+   a real speed instead, in units of "counts per 1/60 s": exactly the original at 60 fps, the same turn at any other rate.
+   Every count is spread over 1/60 s, so a burst in one short picture does not run into the limit; nothing gets lost. */
+#define UNIT (1.0 / 60)
+static struct Spread { void *filter; int n; struct { double left, count; } q[32]; } g_spread[8];
+static float *g_clock;                                              /* game clock: +0x0C = seconds of this picture */
+static float __cdecl mouse_speed(void *filter, float count, float *clock)
+{
+    static int next; struct Spread *m = NULL; int i, k; double dt, sum = 0;
+    if (clock && !IsBadReadPtr(clock, 16) && clock[3] >= 0 && clock[3] < 10) g_clock = clock;   /* the second axis has it overwritten */
+    if (!g_clock) return count;
+    for (i = 0; i < 8; i++) if (g_spread[i].filter == filter) m = &g_spread[i];
+    if (!m) { m = &g_spread[next++ % 8]; m->filter = filter; m->n = 0; }
+    if (count) {
+        if (m->n == 32) { m->q[31].count += count; m->q[31].left = UNIT; }
+        else { m->q[m->n].count = count; m->q[m->n++].left = UNIT; }
+    }
+    dt = g_clock[3];
+    if (dt <= 0) return 0;                                          /* keep them for the next picture */
+    for (i = k = 0; i < m->n; i++) {
+        double t = min(dt, m->q[i].left);
+        sum += m->q[i].count * t / UNIT; m->q[i].left -= t;
+        if (m->q[i].left > 1e-6) m->q[k++] = m->q[i];
+    }
+    m->n = k;
+    return (float)(sum * UNIT / dt);
+}
+static BYTE *g_filter;
+__declspec(naked) static void hFilter(void)                         /* thiscall filter(float count); ebp+8 of the caller = clock */
+{
+    __asm {
+        push ecx
+        push dword ptr [ebp+8]
+        push dword ptr [esp+12]
+        push ecx
+        call mouse_speed
+        add esp, 12
+        pop ecx
+        fstp dword ptr [esp+4]
+        jmp g_filter
+    }
+}
+static void patch_mouse(void)
+{
+    static const short avg[] = { 0x55, 0x8B,0xEC, 0x8B,0x41,0x08, 0xD9,0x45,0x08, 0x8B,0x11, 0xD9,0x1C,0x82, 0xFF,0x41,0x08, 0x8B,0x41,0x04, 0x8B,0x51,0x08, 0x3B,0xD0, 0x89,0x45,0x08, 0x75,0x04 };
+    BYTE *b = (BYTE *)GetModuleHandleA(NULL), *p, *e, *call[8]; int n = 0, i; DWORD o;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (!cfg.mousefix) return;
+    g_filter = find(avg, sizeof avg / 2);
+    if (g_filter) for (p = b + nt->OptionalHeader.BaseOfCode, e = p + nt->OptionalHeader.SizeOfCode - 5; p < e; p++)
+        if (*p == 0xE8 && p + 5 + *(int *)(p + 1) == g_filter && n < 8) call[n++] = p;
+    lg("mouse filter %p, %d of 4 places", g_filter, n);
+    if (n != 4) return;
+    for (i = 0; i < n; i++) { VirtualProtect(call[i] + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(call[i] + 1) = (DWORD)((BYTE *)hFilter - (call[i] + 5)); VirtualProtect(call[i] + 1, 4, o, &o); }
+}
+
+/* ---- jump energy ---------------------------------------------------------------------------------------- */
+/* While a fairy touches the ground every picture adds (int)(milliseconds * rate). At high frame rates the cut off part is
+   large, and the ground is only noticed in some of the pictures (40 % at 545 fps), so the energy comes back at half the
+   speed. Here the time since the last picture with ground contact counts, up to 50 ms, and the rest is kept.
+   Two places: fairy in edi and clock in ebx, or fairy in eax and clock at ebp+8. */
+static int __cdecl keep_rest(BYTE *fairy, const int *clock, double v)
+{
+    static struct { BYTE *fairy; int last; double rest; } s[16]; static int next; int i, n, t = clock[0], ms = clock[2];
+    for (i = 0; i < 16 && s[i].fairy != fairy; i++) ;
+    if (i == 16) { i = next++ % 16; s[i].fairy = fairy; s[i].rest = 0; s[i].last = t - ms; }
+    if (t - s[i].last > ms && t - s[i].last <= 50) v = (double)(t - s[i].last) * *(float *)(fairy + 0xCC);
+    s[i].last = t; v += s[i].rest; n = (int)v; s[i].rest = v - n;
+    return n;
+}
+__declspec(naked) static void hEnergyEdi(void) { __asm { sub esp, 8
+ fstp qword ptr [esp]
+ push ebx
+ push edi
+ call keep_rest
+ add esp, 16
+ ret } }
+__declspec(naked) static void hEnergyEax(void) { __asm { sub esp, 8
+ fstp qword ptr [esp]
+ push dword ptr [ebp+8]
+ push eax
+ call keep_rest
+ add esp, 16
+ ret } }
+static void patch_energy(void)
+{
+    static const short a[] = { 0xDF,0x6D,0xF4, 0xD8,0x8F,0xCC,0x00,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x50, 0x8B,0xCF, 0xE8 };
+    static const short b[] = { 0xDF,0x6D,0xEC, 0xD8,0x88,0xCC,0x00,0x00,0x00, 0xE8,-1,-1,-1,-1, 0x8B,0x4D,0xF4, 0x50, 0xE8 };
+    BYTE *p[2]; int i; DWORD o;
+    if (!cfg.energyfix) return;
+    p[0] = find(a, sizeof a / 2); p[1] = find(b, sizeof b / 2);
+    lg("jump energy %p %p", p[0], p[1]);
+    for (i = 0; i < 2; i++) if (p[i]) { BYTE *c = p[i] + 9; VirtualProtect(c + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(c + 1) = (DWORD)((BYTE *)(i ? hEnergyEax : hEnergyEdi) - (c + 5)); VirtualProtect(c + 1, 4, o, &o); }
+}
+
+/* ---- models at the edge of the picture ----------------------------------------------------------------- */
+/* Before the game draws a placed model it tests a sphere against the view. The radius of that sphere is half the height
+   or half the depth of the model, whichever is larger; the width is forgotten. Wide models vanished while they were still
+   in the picture, also at 4:3 (the glass of the kitchen cabinet: 0.56 instead of 1.49). Before a model is left out, the
+   spheres which the engine itself keeps for its parts (RpAtomicGetWorldBoundingSphere) are tested as well.
+   Model object: clump at +0, sphere at +38h. Clump: list of atomics at +8, linked at +40h of each atomic. */
+static int (__fastcall *rSeen)(void *cam, void *edx, const BYTE *sphere);
+static int (__cdecl *rInView)(void *cam, const float *sphere);
+static const float *(__cdecl *rAtomicSphere)(BYTE *atomic);
+static int __fastcall hSeen(BYTE *cam, void *edx, const BYTE *sphere)
+{
+    static const BYTE *told[40]; static int n; int i; const float *s, *o = (const float *)(sphere + 4);
+    BYTE *clump = *(BYTE **)(sphere - 0x38), *end, *l;
+    if (rSeen(cam, edx, sphere) & 255) return 1;
+    if (!clump) return 0;
+    end = clump + 8;
+    for (l = *(BYTE **)end; l != end; l = *(BYTE **)l) {
+        BYTE *atomic = l - 0x40;
+        if (!(atomic[2] & 4) || !(s = rAtomicSphere(atomic)) || !rInView(*(void **)(cam + 0x18), s)) continue;
+        for (i = 0; i < n && told[i] != clump; i++) ;
+        if (i == n && n < 40) { told[n++] = clump; lg("model kept: tested at %.2f %.2f %.2f r %.2f, really at %.2f %.2f %.2f r %.2f", o[0], o[1], o[2], o[3], s[0], s[1], s[2], s[3]); }
+        return 1;
+    }
+    return 0;
+}
+static void patch_edge(void)
+{
+    static const short a[] = { 0x8B,0x43,0x18, 0x8B,0x4B,0x38, 0x83,0xC0,0x38, 0x50, 0xE8,-1,-1,-1,-1, 0x84,0xC0, 0x0F,0x84 };
+    static const short b[] = { 0x57, 0x56, 0x55, 0x53, 0x8B,0x5C,0x24,0x14, 0x83,0xEC,0x14, 0x8B,0x43,0x4C, 0x8B,0x6B,0x04, 0xA8,0x02, 0x0F,0x84 }; /* RpAtomicGetWorldBoundingSphere */
+    BYTE *p, *q; DWORD o;
+    if (!cfg.edgefix) return;
+    p = find(a, sizeof a / 2); q = find(b, sizeof b / 2);
+    lg("models at the edge %p %p", p, q);
+    if (!p || !q) return;
+    p += 10; *(BYTE **)&rAtomicSphere = q; q = p + 5 + *(int *)(p + 1); *(BYTE **)&rSeen = q;
+    if (q[0x2E] != 0xE8) return;
+    *(BYTE **)&rInView = q + 0x33 + *(int *)(q + 0x2F);    /* RwCameraFrustumTestSphere */
+    VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(p + 1) = (DWORD)((BYTE *)hSeen - (p + 5)); VirtualProtect(p + 1, 4, o, &o);
+}
+
 /* ---- text batching ------------------------------------------------------------------------------------- */
 #define EMPTY 0x00FE01FDu           /* "nothing drawn here" in the overlay */
 static IDirectDraw7 *g_dd;
@@ -717,6 +859,20 @@ static void menu_draw(Surf *target)
     if (!gpu_rect(target, g_gw, g_gh, mn.tex, mn.xw, mn.xh, &r, to, 0)) { lg("menu could not be drawn"); mn.open = 0; }
 }
 
+/* Measuring aid (Debug/Motion=1): one line per picture with the time, the view direction and position of the main camera
+   and the mouse counts the game has read since the last line. */
+static void *g_mouse; static LONG g_mx, g_my;
+static void motion(void)
+{
+    static FILE *f; static double flushed; static char buf[1 << 16]; double t = now(); const float *m;
+    if (!cfg.motion || !g_cam || !*(BYTE **)(g_cam + 4)) return;
+    if (!f) { if (fopen_s(&f, "ZanZarahHD_motion.csv", "w")) { cfg.motion = 0; return; } setvbuf(f, buf, _IOFBF, sizeof buf); fprintf(f, "t,yaw,pitch,x,y,z,mx,my\n"); }
+    m = (const float *)(*(BYTE **)(g_cam + 4) + 0x48);                       /* world matrix of its frame: right, up, at, position */
+    fprintf(f, "%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%ld,%ld\n", t, atan2(m[8], m[10]) * 57.29577951, asin(max(-1, min(1, m[9]))) * 57.29577951, m[12], m[13], m[14], g_mx, g_my);
+    g_mx = g_my = 0;
+    if (t > flushed + 500) { fflush(f); flushed = t; }
+}
+
 /* While the menu is open the game must not see the keys used by it (the arrow keys are its default for walking). */
 static int menu_key(DWORD dik) { return mn.open && (dik == 0xCB || dik == 0xCD || dik == 0xC8 || dik == 0xD0 || dik == 0x0E); }
 typedef struct { DWORD ofs, data, time, seq; } KeyEvent;
@@ -726,6 +882,7 @@ static HRESULT WINAPI hGetDeviceState(void *d, DWORD n, BYTE *p)
 {
     HRESULT hr = rGetDeviceState(d, n, p); DWORD i;
     if (hr >= 0 && d == g_keyboard && p) for (i = 0; i < n; i++) if (menu_key(i)) p[i] = 0;
+    if (hr >= 0 && d == g_mouse && p && n >= 8) { g_mx += ((LONG *)p)[0]; g_my += ((LONG *)p)[1]; }
     return hr;
 }
 static HRESULT (WINAPI *rGetDeviceData)(void *, DWORD, KeyEvent *, DWORD *, DWORD);
@@ -740,6 +897,7 @@ static HRESULT (WINAPI *rCreateDeviceEx)(void *, const GUID *, const GUID *, voi
 static HRESULT WINAPI hCreateDeviceEx(void *s, const GUID *g, const GUID *i, void **o, void *u)
 {
     HRESULT hr = rCreateDeviceEx(s, g, i, o, u);
+    if (hr >= 0 && g->Data1 == 0x6F1D2B60 && cfg.motion) { g_mouse = *o; vhook(*o, 9, (void **)&rGetDeviceState, hGetDeviceState, "GetDeviceState"); }
     if (hr >= 0 && g->Data1 == 0x6F1D2B61) {                 /* GUID_SysKeyboard */
         g_keyboard = *o; vhook(*o, 9, (void **)&rGetDeviceState, hGetDeviceState, "GetDeviceState"); vhook(*o, 10, (void **)&rGetDeviceData, hGetDeviceData, "GetDeviceData");
     }
@@ -764,7 +922,7 @@ static HRESULT WINAPI hBlt(Surf *s, RECT *d, Surf *q, RECT *r, DWORD f, DDBLTFX 
     if (cfg.fasttext && batch(s, d, q, r, f, fx)) return DD_OK;
     flush();
     if (s == g_primary && q) {
-        menu_keys(); menu_draw(q);
+        motion(); menu_keys(); menu_draw(q);
         hr = rBlt(s, cfg.borderless && g_gw > 0 ? &g_view : d, q, r, f, fx);
         frame();
         return hr;
@@ -907,6 +1065,9 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     iat("USER32.dll", "SendMessageA", hSendMessage, &rSendMessage);
     patch_tables();
     patch_picture();
+    patch_mouse();
+    patch_energy();
+    patch_edge();
     if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
     return TRUE;
