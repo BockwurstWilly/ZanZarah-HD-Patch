@@ -14,6 +14,7 @@
    - FpsLimit:    frame rate cap (the windowed path has no vertical sync).
    - Sound:       the game's best sound setting asks DirectSound for HRTF, which current Windows no longer delivers;
                   DSOAL + OpenAL Soft (folder ZanZarahHD) take its place, for headphones (HRTF) or speakers.
+   - Controls:    WASD and a mouse that is not inverted as defaults, where the player has not chosen anything yet.
 
    Copyright 2026 BockwurstWilly - PolyForm Noncommercial License 1.0.0 */
 #define WIN32_LEAN_AND_MEAN
@@ -32,7 +33,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound, controls; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -62,6 +63,7 @@ static void load_settings(HINSTANCE self)
     cfg.fov         = GetPrivateProfileIntA("Display", "Fov", 0, ini); if (cfg.fov) cfg.fov = max(50, min(150, cfg.fov));
     g_saved = cfg.fov;
     cfg.menukey     = GetPrivateProfileIntA("Display", "MenuKey", VK_F9, ini);
+    cfg.controls    = GetPrivateProfileIntA("Input", "ModernDefaults", 1, ini);
     cfg.mousefix    = GetPrivateProfileIntA("Fixes", "Mouse", 1, ini);
     cfg.energyfix   = GetPrivateProfileIntA("Fixes", "JumpEnergy", 1, ini);
     cfg.edgefix     = GetPrivateProfileIntA("Fixes", "EdgeModels", 1, ini);
@@ -1083,6 +1085,42 @@ static void patch_sound(void)
     lg("3D sound chosen at %p", p);
 }
 
+/* ---- default controls ---------------------------------------------------------------------------------- */
+/* game.cfg comes without any key binding; the game fills the gaps with its defaults (arrow keys) and stores them when it
+   saves its options. Only these defaults are changed, so whatever the player picks in the options stays. */
+static void (__fastcall *rStoreBinding)(BYTE *, void *, int, const int *);
+static void __fastcall hStoreBinding(BYTE *input, void *edx, int n, const int *key)
+{
+    static int once; const int *b = *(const int **)(input + 16); int i;
+    if (!once++) {                                   /* single empty entries also come from a key given away twice: only a file without any binding is fresh */
+        for (i = 0; i < 29 * 3 && b[i] == -1; i++) { }
+        if (i == 29 * 3) { *(float *)(input + 12) = -1.0f; lg("controls: fresh game.cfg, mouse not inverted"); }
+    }                                                /* +4 speed, +8 smoothing (length of a buffer, never 0), +C vertical factor: 1 = inverted, -1 = normal */
+    rStoreBinding(input, edx, n, key);
+}
+
+static void patch_controls(void)
+{
+    static const short fn[] = { 0x55, 0x8B,0xEC, 0x83,0xEC,0x0C, 0x57, 0x8B,0xF9, 0x83,0x7F,0x0C,0x1D };      /* sets all 29 defaults */
+    static const short st[] = { 0x50, 0xFF,0x75,0x14, 0x8D,0x4E,0x70, 0xE8 };                                 /* start: default for an empty entry */
+    static const BYTE key[4][2] = { { 0xC8, 0x11 }, { 0xCB, 0x1E }, { 0xD0, 0x1F }, { 0xCD, 0x20 } };         /* arrows -> W A S D (DirectInput codes) */
+    BYTE *f = find(fn, sizeof fn / sizeof *fn), *s = find(st, sizeof st / sizeof *st), *at[4]; int i, k; DWORD o;
+    if (!f || !s) { lg("default controls not found: left alone"); return; }
+    for (k = 0; k < 4; k++) {
+        const BYTE v[8] = { 0xC7,0x45,0xFC, key[k][0],0,0,0, 0xE8 };
+        for (i = 0; i < 0x340 && memcmp(f + i, v, 8); i++) { }
+        if (i == 0x340) { lg("default key %02X not found: controls left alone", key[k][0]); return; }
+        at[k] = f + i + 3;
+    }
+    VirtualProtect(f, 0x340, PAGE_EXECUTE_READWRITE, &o);
+    for (k = 0; k < 4; k++) *at[k] = key[k][1];
+    VirtualProtect(f, 0x340, o, &o);
+    *(void **)&rStoreBinding = s + 12 + *(int *)(s + 8);
+    VirtualProtect(s + 8, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(s + 8) = (DWORD)((BYTE *)hStoreBinding - (s + 12)); VirtualProtect(s + 8, 4, o, &o);
+    FlushInstructionCache(GetCurrentProcess(), f, 0x340); FlushInstructionCache(GetCurrentProcess(), s, 12);
+    lg("default controls: WASD at %p", f);
+}
+
 /* ---- crash report (log only) --------------------------------------------------------------------------- */
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e)
 {
@@ -1136,5 +1174,6 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
     if (cfg.sound) patch_sound();
+    if (cfg.controls) patch_controls();
     return TRUE;
 }
