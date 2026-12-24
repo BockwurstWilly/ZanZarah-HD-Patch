@@ -17,6 +17,8 @@
                   DSOAL + OpenAL Soft (folder ZanZarahHD) take its place, for headphones (HRTF) or speakers.
    - Controls:    WASD and a mouse that is not inverted as defaults, where the player has not chosen anything yet.
    - MaxDetails:  highest detail levels under the same condition.
+   - DepthBuffer: the game takes the coarsest depth buffer on offer (16 bits); it gets the finest one (24 bits), so that
+                  surfaces close behind each other do not flicker.
 
    Copyright 2026 BockwurstWilly - PolyForm Noncommercial License 1.0.0 */
 #define WIN32_LEAN_AND_MEAN
@@ -35,7 +37,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, sound, controls, skipdialog, maxdetails; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, depthfix, sound, controls, skipdialog, maxdetails; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -86,6 +88,7 @@ static void load_settings(HINSTANCE self)
     cfg.energyfix   = GetPrivateProfileIntA("Fixes", "JumpEnergy", 1, ini);
     cfg.edgefix     = GetPrivateProfileIntA("Fixes", "EdgeModels", 1, ini);
     cfg.clearfix    = GetPrivateProfileIntA("Fixes", "ClearPicture", 1, ini);
+    cfg.depthfix    = GetPrivateProfileIntA("Fixes", "DepthBuffer", 1, ini);
     { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
       cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
     { char o[16]; GetPrivateProfileStringA("Sound", "Output", "Windows", o, sizeof o, ini);
@@ -625,6 +628,35 @@ static void patch_edge(void)
     VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &o); *(DWORD *)(p + 1) = (DWORD)((BYTE *)hSeen - (p + 5)); VirtualProtect(p + 1, 4, o, &o);
 }
 
+/* ---- depth buffer --------------------------------------------------------------------------------------- */
+/* Direct3D offers the depth formats one by one to a callback of the game, which keeps the smallest one from 16 bits on.
+   Ours keeps the one with the most depth bits up to 24, without a stencil part if there is a choice. */
+typedef struct { DWORD found, unused[2]; DDPIXELFORMAT format; } DepthChoice;
+static DDPIXELFORMAT g_depth16;      /* for the case that the better one cannot be created */
+static int depth_score(const DDPIXELFORMAT *f)
+{
+    int n = 0; DWORD m;
+    for (m = f->dwZBitMask; m; m &= m - 1) n++;
+    return !(f->dwFlags & DDPF_ZBUFFER) || n < 16 || n > 24 ? 0 : n * 4 + (f->dwFlags & DDPF_STENCILBUFFER ? 0 : 2) + (f->dwZBufferBitDepth == 32);
+}
+static HRESULT CALLBACK hDepthFormat(DDPIXELFORMAT *f, void *context)
+{
+    DepthChoice *c = (DepthChoice *)context;
+    lg("depth format on offer: %lu bits, depth %08lX, stencil %08lX", f->dwZBufferBitDepth, f->dwZBitMask, f->dwStencilBitMask);
+    if (f->dwZBufferBitDepth == 16 && f->dwZBitMask == 0xFFFF) g_depth16 = *f;
+    if (depth_score(f) && (!c->found || depth_score(f) > depth_score(&c->format))) { c->format = *f; c->found = 1; }
+    return 1;            /* D3DENUMRET_OK: next one */
+}
+static void patch_depth(void)
+{
+    static const short pat[] = { 0x53, 0x8B,0x5C,0x24,0x0C, 0x8B,0x44,0x24,0x08, 0x8B,0x13, 0x85,0xD2, 0x0F,0x84,-1,-1,-1,-1, 0x8B,0x53,0x18, 0x83,0xFA,0x10, 0x73 };
+    BYTE *p; DWORD o;
+    if (!cfg.depthfix) return;
+    p = find(pat, sizeof pat / sizeof *pat); lg("depth format choice %p", p);
+    if (!p) return;
+    VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &o); p[0] = 0xE9; *(DWORD *)(p + 1) = (DWORD)((BYTE *)hDepthFormat - (p + 5)); VirtualProtect(p, 5, o, &o);
+}
+
 /* ---- text batching ------------------------------------------------------------------------------------- */
 #define EMPTY 0x00FE01FDu           /* "nothing drawn here" in the overlay */
 static IDirectDraw7 *g_dd;
@@ -1069,6 +1101,10 @@ static HRESULT WINAPI hQueryInterface(IDirectDraw7 *s, const GUID *g, void **o)
 static HRESULT WINAPI hCreateSurface(IDirectDraw7 *s, DDSURFACEDESC2 *d, Surf **o, IUnknown *u)
 {
     HRESULT hr = rCreateSurface(s, d, o, u);
+    if (d->ddsCaps.dwCaps & DDSCAPS_ZBUFFER) {
+        lg("depth buffer %lux%lu: %lu bits, depth %08lX -> %08lX", d->dwWidth, d->dwHeight, d->ddpfPixelFormat.dwZBufferBitDepth, d->ddpfPixelFormat.dwZBitMask, hr);
+        if (hr != DD_OK && g_depth16.dwSize) { DDSURFACEDESC2 e = *d; e.ddpfPixelFormat = g_depth16; hr = rCreateSurface(s, &e, o, u); }
+    }
     if (hr != DD_OK) { lg("CreateSurface caps %08lX failed %08lX", d->ddsCaps.dwCaps, hr); return hr; }
     if (d->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE) { ov_drop(); g_primary = *o; g_dd = s; }
     vhook(*o, 5, (void **)&rBlt, hBlt, "Blt"); vhook(*o, 7, (void **)&rBltFast, hBltFast, "BltFast");
@@ -1236,6 +1272,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     patch_mouse();
     patch_energy();
     patch_edge();
+    patch_depth();
     if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
     if (cfg.sound) patch_sound();

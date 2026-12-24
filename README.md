@@ -21,7 +21,7 @@ You need the **Steam version** of the game (1.010). No game files are part of th
 | Details | Highest levels for new players, one click for everyone else |
 | Sound | 3D sound for headphones (HRTF) or speakers up to surround through DSOAL and OpenAL Soft; the original sound stays available |
 | Controls | WASD and a mouse that is not inverted, as long as you have not chosen your own keys |
-| Fixes | Wide models no longer vanish at the edge of the picture, clean borders around pointer, text and main menu |
+| Fixes | Surfaces close behind each other no longer flicker, wide models no longer vanish at the edge of the picture, clean borders around pointer, text and main menu |
 | In the game | **F9** opens a small menu for the field of view, with the result visible at once |
 | Uninstall | Restores the game folder byte for byte; saved games stay |
 
@@ -90,6 +90,7 @@ Game files are not part of the repository. Launcher and setup read their artwork
   in its own windowed path, and the window covers the screen.
 - It knows three sizes up to 1024×768. The largest is replaced, the 2048 pixel limit of the Direct3D 7 runtime is raised, and the
   interface is laid out for a smaller picture and enlarged.
+- The game picks the coarsest depth buffer on offer (16 bits). It gets one with 24 bits, `DepthBuffer=0` brings the old one back.
 - Every letter was copied from system to video memory on its own, about 0.27 ms each. The copies are now collected and
   uploaded once.
 - The best sound setting of 2002 asks DirectSound for HRTF, which Windows no longer delivers. DSOAL takes its place.
