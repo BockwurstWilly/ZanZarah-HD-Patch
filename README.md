@@ -22,7 +22,7 @@ You need the **Steam version** of the game (1.010). No game files are part of th
 | Sound | 3D sound for headphones (HRTF) or speakers up to surround through DSOAL and OpenAL Soft; the original sound stays available |
 | Controls | WASD and a mouse that is not inverted, as long as you have not chosen your own keys |
 | Fixes | Wide models no longer vanish at the edge of the picture, clean borders around pointer, text and main menu |
-| In the game | **F9** opens a small menu for field of view and menu size, with the result visible at once |
+| In the game | **F9** opens a small menu for the field of view, with the result visible at once |
 | Uninstall | Restores the game folder byte for byte; saved games stay |
 
 ## Install
