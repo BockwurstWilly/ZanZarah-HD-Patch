@@ -121,7 +121,7 @@ namespace ZanZarahHD
                 Later(delegate
                 {
                     if (error != null) To(State.Failed, error);
-                    else if (install) To(State.Done, S("Alles ist schon passend eingestellt. Viel Spaß in Zanzarah!", "Everything is set up already. Have fun in Zanzarah!"));
+                    else if (install) To(State.Done, Wine.Here ? S("Unter Linux ZanZarah danach wie gewohnt über Steam starten. Der Launcher ist für die Einstellungen da.", "On Linux, start ZanZarah in Steam as usual. The launcher is there for the settings.") : S("Alles ist schon passend eingestellt. Viel Spaß in Zanzarah!", "Everything is set up already. Have fun in Zanzarah!"));
                     else To(State.Removed, S("Das Spiel ist wieder wie vorher.", "The game is as it was before."));
                 });
             }) { IsBackground = true };

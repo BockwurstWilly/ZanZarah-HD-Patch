@@ -1,7 +1,7 @@
 #include <winver.h>
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,0,1,0
+ PRODUCTVERSION 1,0,1,0
  FILETYPE VFT_DLL
 BEGIN
   BLOCK "StringFileInfo"
@@ -10,11 +10,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "BockwurstWilly"
       VALUE "FileDescription", "ZanZarah HD Patch"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "1.0.1"
       VALUE "LegalCopyright", "Copyright 2026 BockwurstWilly - PolyForm Noncommercial 1.0.0"
       VALUE "OriginalFilename", "version.dll"
       VALUE "ProductName", "ZanZarah HD Patch"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.0.1"
     END
   END
   BLOCK "VarFileInfo"

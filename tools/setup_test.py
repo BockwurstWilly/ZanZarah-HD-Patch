@@ -1,5 +1,5 @@
 # Setup test on a throw-away copy of the game: install, update, remove, refusals; compares every file with the state before.
-# Shortcuts go to a test folder (ZANZARAHHD_LINKS). Usage: python tools/setup_test.py [ABCDEFG]
+# Shortcuts go to a test folder (ZANZARAHHD_LINKS). Usage: python tools/setup_test.py [ABCDEFGW]
 # F and G use the real windows on a separate, invisible desktop: neither screen nor mouse nor keyboard is touched.
 import hashlib, json, os, shutil, subprocess, sys, time, winreg
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +42,7 @@ IN = ("/install", "/silent", "/lang=de", "/dir=" + G); OUT = ("/uninstall", "/si
 assert key() is None, "left over from an interrupted test"
 rel = os.path.join(P, "out", "release.json"); url = lambda p: "file:///" + p.replace("\\", "/").replace(" ", "%20")
 json.dump({"tag_name": "v9.9.9", "draft": False, "prerelease": False, "html_url": "x", "body": "", "assets": [{"name": "ZanZarahHD_Setup.exe", "browser_download_url": url(SETUP)}, {"name": "ZanZarahHD_Setup.exe.sha256", "browser_download_url": url(SETUP + ".sha256")}]}, open(rel, "w"))
-WHICH = (sys.argv[1] if len(sys.argv) > 1 else "ABCDEFG").upper(); T0 = time.time()
+WHICH = (sys.argv[1] if len(sys.argv) > 1 else "ABCDEFGW").upper(); T0 = time.time()
 fresh(); s0 = state(); print(len(s0), "entries in the copy")
 
 if "A" in WHICH:
@@ -99,6 +99,28 @@ if "E" in WHICH:
     print("E  interrupted installation")
     os.makedirs(j("System", "version.dll")); r = run(*IN); ok("fails", r == 1, log()); os.rmdir(j("System", "version.dll"))
     ok("can be removed", run(*OUT) == 0, log()); ok("byte-identical", not diff(s0, state()), diff(s0, state()))
+
+if "W" in WHICH:
+    print("W  Wine: load order for the game only")
+    WK = r"Software\Wine_ZanZarahHD_Test"; WD = WK + r"\AppDefaults\zanthp.exe\DllOverrides"
+    def over():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WD) as k: return {n: v for n, v, _ in (winreg.EnumValue(k, i) for i in range(winreg.QueryInfoKey(k)[1]))}
+        except OSError: return None
+    def drop(p):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, p, 0, winreg.KEY_ALL_ACCESS) as k: subs = [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+        except OSError: return
+        for x in subs: drop(p + "\\" + x)
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, p)
+    both = {"version": "native,builtin", "dsound": "native,builtin"}; drop(WK)
+    ok("install on Windows", run(*IN) == 0, log()); ok("nothing written on Windows", over() is None, over()); os.environ["ZANZARAHHD_WINE"] = "1"
+    ok("update on Wine", run(*IN) == 0, log()); ok("both entries", over() == both, over()); ok("again", run(*IN) == 0 and over() == both, over())
+    ok("remove", run(*OUT) == 0, log()); ok("entries gone", over() is None and key() is None, over()); ok("byte-identical", not diff(s0, state()), diff(s0, state()))
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, WD) as k: winreg.SetValueEx(k, "version", 0, winreg.REG_SZ, "native"); winreg.SetValueEx(k, "ddraw", 0, winreg.REG_SZ, "native,builtin")
+    ok("install with entries of the player", run(*IN) == 0, log()); ok("left alone", over() == {"version": "native", "ddraw": "native,builtin", "dsound": "native,builtin"}, over())
+    ok("remove", run(*OUT) == 0, log()); ok("the player's entries stay", over() == {"version": "native", "ddraw": "native,builtin"}, over())
+    os.environ.pop("ZANZARAHHD_WINE"); drop(WK)
 
 if "F" in WHICH or "G" in WHICH:
     import ctypes, threading

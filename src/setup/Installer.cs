@@ -167,6 +167,7 @@ namespace ZanZarahHD
                 k.SetValue("InstallLocation", dir); k.SetValue("DisplayIcon", At(Launcher));
                 k.SetValue("UninstallString", "\"" + copy + "\" /uninstall"); k.SetValue("QuietUninstallString", "\"" + copy + "\" /uninstall /silent");
                 k.SetValue("NoModify", 1, RegistryValueKind.DWord); k.SetValue("NoRepair", 1, RegistryValueKind.DWord); k.SetValue("EstimatedSize", (int)(size / 1024), RegistryValueKind.DWord);
+                Wine.Add(k);
             }
             tell(S("Fertig.", "Done."), 100);
         }
@@ -214,7 +215,12 @@ namespace ZanZarahHD
             Delete(cfg); Links.Remove(Links.Desktop, dir); Links.Remove(Links.Menu, dir);
             try
             {
-                bool mine; using (var k = Registry.CurrentUser.OpenSubKey(Key)) mine = k != null && Same((k.GetValue("InstallLocation") as string ?? "").TrimEnd('\\'), dir);
+                bool mine;
+                using (var k = Registry.CurrentUser.OpenSubKey(Key))
+                {
+                    mine = k != null && Same((k.GetValue("InstallLocation") as string ?? "").TrimEnd('\\'), dir);
+                    if (mine) Wine.Remove(k);
+                }
                 if (mine) Registry.CurrentUser.DeleteSubKeyTree(Key, false);
             }
             catch (Exception) { }

@@ -209,6 +209,8 @@ namespace ZanZarahHD
             if (test) return;
             try { Process.Start(new ProcessStartInfo("steam://rungameid/" + Settings.SteamId) { UseShellExecute = true }); }
             catch (Exception) { Say(S("Steam ließ sich nicht starten.", "Steam could not be started."), true); return; }
+            // Proton does not always pass the call on to Steam, so the window stays open and says what to do
+            if (Wine.Here) { Say(S("Startet nichts? Dann ZanZarah in Steam starten.", "Nothing happens? Then start ZanZarah in Steam."), false); return; }
             closing = true;
             var t = new System.Windows.Forms.Timer { Interval = 2500 }; t.Tick += delegate { t.Stop(); Close(); }; t.Start();
         }

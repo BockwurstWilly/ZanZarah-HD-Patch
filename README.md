@@ -40,6 +40,17 @@ SHA-256 checksum. Your settings stay.
 message. If Windows 11 mentions an application control policy, *Smart App Control* blocks it; it can be switched off under
 Windows Security → App & browser control.
 
+## Linux (Proton)
+
+Little tested so far; reports are welcome.
+
+1. Start ZanZarah in Steam once, so that Proton creates its folder for the game.
+2. Run `ZanZarahHD_Setup.exe` with [Protontricks](https://github.com/Matoking/protontricks) for ZanZarah and click **Install**.
+   The setup tells Proton to load the patch instead of its own `version.dll` and `dsound.dll`, for this game only.
+3. Start the game in Steam. The launcher is there for the settings.
+
+If the game still does not start, set this launch option in Steam: `WINEDLLOVERRIDES="version,dsound=n,b" %command%`
+
 ## Good to know
 
 - Sound is set to headphones at first. With speakers, choose *Speakers* on the start page of the launcher.
