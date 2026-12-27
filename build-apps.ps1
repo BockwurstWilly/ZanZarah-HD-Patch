@@ -53,3 +53,5 @@ Remove-Item "$out\IconMaker.exe", "$out\launcher.ico"
 $sha = (Get-FileHash "$set\ZanZarahHD_Setup.exe" -Algorithm SHA256).Hash
 [IO.File]::WriteAllText("$set\ZanZarahHD_Setup.exe.sha256", "$sha  ZanZarahHD_Setup.exe`n")
 Get-Item "$out\ZanZarahHD.exe", "$set\ZanZarahHD_Setup.exe" | Select-Object Name, Length
+
+& "$PSScriptRoot\build-zip.ps1"

@@ -1,5 +1,5 @@
 # Setup test on a throw-away copy of the game: install, update, remove, refusals; compares every file with the state before.
-# Shortcuts go to a test folder (ZANZARAHHD_LINKS). Usage: python tools/setup_test.py [ABCDEFGW]
+# Shortcuts go to a test folder (ZANZARAHHD_LINKS). Usage: python tools/setup_test.py [ABCDEFGLW]
 # F and G use the real windows on a separate, invisible desktop: neither screen nor mouse nor keyboard is touched.
 import hashlib, json, os, shutil, subprocess, sys, time, winreg
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,7 +42,7 @@ IN = ("/install", "/silent", "/lang=de", "/dir=" + G); OUT = ("/uninstall", "/si
 assert key() is None, "left over from an interrupted test"
 rel = os.path.join(P, "out", "release.json"); url = lambda p: "file:///" + p.replace("\\", "/").replace(" ", "%20")
 json.dump({"tag_name": "v9.9.9", "draft": False, "prerelease": False, "html_url": "x", "body": "", "assets": [{"name": "ZanZarahHD_Setup.exe", "browser_download_url": url(SETUP)}, {"name": "ZanZarahHD_Setup.exe.sha256", "browser_download_url": url(SETUP + ".sha256")}]}, open(rel, "w"))
-WHICH = (sys.argv[1] if len(sys.argv) > 1 else "ABCDEFGW").upper(); T0 = time.time()
+WHICH = (sys.argv[1] if len(sys.argv) > 1 else "ABCDEFGLW").upper(); T0 = time.time()
 fresh(); s0 = state(); print(len(s0), "entries in the copy")
 
 if "A" in WHICH:
@@ -121,6 +121,19 @@ if "W" in WHICH:
     ok("install with entries of the player", run(*IN) == 0, log()); ok("left alone", over() == {"version": "native", "ddraw": "native,builtin", "dsound": "native,builtin"}, over())
     ok("remove", run(*OUT) == 0, log()); ok("the player's entries stay", over() == {"version": "native", "ddraw": "native,builtin"}, over())
     os.environ.pop("ZANZARAHHD_WINE"); drop(WK)
+
+if "L" in WHICH:
+    print("L  ZIP for Linux: unpack, remove by hand, change to the setup")
+    import zipfile
+    z = zipfile.ZipFile(os.path.join(P, "out", "setup", "ZanZarahHD_Linux.zip")); names = [n.replace("/", "\\") for n in z.namelist()]
+    ok("nothing of the game in it", all(n not in s0 for n in names) and "\\" not in "".join(z.namelist()) and any(k == "System\\" for k in s0), names); z.extractall(G); a = state()
+    ok("only additions", all(k not in s0 for k in diff(s0, a)), diff(s0, a))
+    ok("install over it", run(*IN) == 0, log()); b = state(); same = [n for n in names if not n.endswith(("ZanZarahHD.ini", "Readme.txt"))]
+    ok("same files as in the setup", all(a[n] == b[n] for n in same), diff(a, b)); ok("explained settings survive", "Größe der Menüs" in open(j("System", "ZanZarahHD.ini"), encoding="utf-8").read())
+    ok("remove", run(*OUT) == 0, log()); ok("only the instructions are left", diff(s0, state()) == ["ZanZarahHD_Linux.txt"], diff(s0, state())); os.remove(j("ZanZarahHD_Linux.txt"))
+    z.extractall(G)
+    for f in ("version.dll", "ZanZarahHD.ini"): os.remove(j("System", f))
+    shutil.rmtree(OWN); os.remove(j("ZanZarahHD_Linux.txt")); ok("removed by hand: byte-identical", not diff(s0, state()), diff(s0, state()))
 
 if "F" in WHICH or "G" in WHICH:
     import ctypes, threading

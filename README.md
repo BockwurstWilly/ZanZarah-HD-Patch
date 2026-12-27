@@ -42,14 +42,21 @@ Windows Security → App & browser control.
 
 ## Linux (Proton)
 
-Little tested so far; reports are welcome.
+Not tested on Linux by the author; reports are welcome.
 
-1. Start ZanZarah in Steam once, so that Proton creates its folder for the game.
-2. Run `ZanZarahHD_Setup.exe` with [Protontricks](https://github.com/Matoking/protontricks) for ZanZarah and click **Install**.
-   The setup tells Proton to load the patch instead of its own `version.dll` and `dsound.dll`, for this game only.
-3. Start the game in Steam. The launcher is there for the settings.
+**Unpack only (no setup, no launcher):**
 
-If the game still does not start, set this launch option in Steam: `WINEDLLOVERRIDES="version,dsound=n,b" %command%`
+1. Download `ZanZarahHD_Linux.zip` from [Releases](../../releases/latest) and unpack it into the game folder (Steam: right-click
+   ZanZarah → *Manage → Browse local files*). `version.dll` is then next to `zanthp.exe` in the folder `System`.
+2. Set this launch option in Steam: `WINEDLLOVERRIDES="version,dsound=n,b" %command%`
+3. Start the game in Steam.
+
+The settings are explained in `System/ZanZarahHD.ini`, how to remove the patch in `ZanZarahHD_Linux.txt`. New versions are
+unpacked over the old one; keep your own `ZanZarahHD.ini` if you changed it.
+
+**With setup and launcher:** start the game in Steam once, then run `ZanZarahHD_Setup.exe` with
+[Protontricks](https://github.com/Matoking/protontricks) for ZanZarah and click **Install**. The setup tells Proton to load the
+patch, for this game only. If the game still does not start, use the launch option above.
 
 ## Good to know
 
@@ -63,8 +70,8 @@ If the game still does not start, set this launch option in Steam: `WINEDLLOVERR
 - Windows 10/11 and the Visual Studio 2022 Build Tools (C++ x86 and Roslyn `csc.exe`), .NET Framework 4.
 - DSOAL is not part of the repository. Unpack the `DSOAL.zip` of [kcat/dsoal](https://github.com/kcat/dsoal/releases) r699 to
   `tools\dl\dsoal-2026-12-23\y`; `build.ps1` checks both files by SHA-256.
-- `build.ps1` builds everything, `build-apps.ps1` only launcher and setup. Result: `out\setup\ZanZarahHD_Setup.exe` with its
-  `.sha256`.
+- `build.ps1` builds everything, `build-apps.ps1` only launcher and setup, `build-zip.ps1` only the ZIP for Linux. Result:
+  `out\setup\ZanZarahHD_Setup.exe` with its `.sha256` and `ZanZarahHD_Linux.zip`.
 - The version is set in `src\asi\zzhd.rc`, `src\launcher\AssemblyInfo.cs` and `src\setup\AssemblyInfo.cs`.
 - Launcher as pictures: `ZanZarahHD.exe /dir=<game> /snapshot=<folder> [/lang=en] [/scale=1.5] [/screen=3840x2160x144]`.
 - Setup without a window: `ZanZarahHD_Setup.exe /install /silent [/dir=<game>] [/nodesktop] [/nostartmenu]`, or `/uninstall`.
@@ -112,3 +119,6 @@ verändert, nach dem Entfernen ist der Spielordner wieder wie vorher, Spielstän
 **Installieren:** `ZanZarahHD_Setup.exe` unter [Releases](../../releases/latest) laden, starten, auf **Installieren** klicken. Danach
 **ZanZarah HD** auf dem Desktop öffnen und **Spielen** wählen. Mit Lautsprechern vorher die Tonausgabe auf der Startseite
 umstellen. Mehr auf der [Projektseite](https://bockwurstwilly.github.io/zanzarah-hd/).
+
+**Linux (Proton):** `ZanZarahHD_Linux.zip` in den Spielordner entpacken und in Steam die Startoption
+`WINEDLLOVERRIDES="version,dsound=n,b" %command%` eintragen. Unter Linux noch nicht getestet, Rückmeldungen sind willkommen.

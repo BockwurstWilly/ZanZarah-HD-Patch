@@ -1,0 +1,52 @@
+ZanZarah HD Patch @VERSION@ für Linux (Proton) - zum Entpacken, ohne Setup und Launcher
+================================================================================
+
+Für die Steam-Fassung 1.010. Unter Linux noch nicht getestet, Rückmeldungen sind willkommen:
+https://github.com/BockwurstWilly/ZanZarah-HD-Patch/issues
+
+Installieren
+1. In Steam: Rechtsklick auf ZanZarah, Verwalten, Lokale Dateien durchsuchen.
+2. Den Inhalt dieser ZIP dorthin entpacken. Der Ordner "System" wird ergänzt, keine Spieldatei wird ersetzt.
+   Danach liegt "version.dll" neben "zanthp.exe" im Ordner "System".
+3. In Steam: Rechtsklick auf ZanZarah, Eigenschaften, Startoptionen, dort eintragen:
+   WINEDLLOVERRIDES="version,dsound=n,b" %command%
+4. Das Spiel in Steam starten.
+
+Einstellungen:  System/ZanZarahHD.ini, jede Zeile ist dort erklärt. F9 im Spiel ändert das Sichtfeld.
+                Bei Lautsprechern dort Output=Speakers eintragen.
+Neue Version:   Neue ZIP darüber entpacken. Wer die INI geändert hat, behält die eigene. Einen Hinweis im Spiel gibt es nicht.
+Entfernen:      Im Ordner "System" die Dateien "version.dll", "ZanZarahHD.ini" und "ZanZarahHD.log" (falls vorhanden) sowie den
+                Ordner "ZanZarahHD" löschen, dazu diese Datei und die Startoption. Spielstände und im Spiel gewählte Optionen bleiben.
+Läuft nicht:    In der INI Log=1 setzen, das Spiel starten und "System/ZanZarahHD.log" mitschicken. Fehlt die Datei, wurde der
+                Patch nicht geladen; dann die Startoption prüfen.
+
+Nicht über eine Installation mit dem Setup entpacken, dort ist alles schon enthalten.
+
+
+ZanZarah HD Patch @VERSION@ for Linux (Proton) - unpack only, no setup, no launcher
+============================================================================
+
+For the Steam version 1.010. Not tested on Linux yet, reports are welcome:
+https://github.com/BockwurstWilly/ZanZarah-HD-Patch/issues
+
+Install
+1. In Steam: right-click ZanZarah, Manage, Browse local files.
+2. Unpack the content of this ZIP there. It adds to the folder "System", no game file is replaced.
+   "version.dll" is then next to "zanthp.exe" in the folder "System".
+3. In Steam: right-click ZanZarah, Properties, Launch options, enter:
+   WINEDLLOVERRIDES="version,dsound=n,b" %command%
+4. Start the game in Steam.
+
+Settings:       System/ZanZarahHD.ini, every line is explained there. F9 in the game changes the field of view.
+                With speakers, set Output=Speakers.
+New version:    Unpack the new ZIP over it. Keep your own INI if you changed it. The game does not tell you about new versions.
+Remove:         In the folder "System" delete the files "version.dll", "ZanZarahHD.ini" and "ZanZarahHD.log" (if there) and the
+                folder "ZanZarahHD", also this file and the launch option. Saved games and options stay.
+Does not run:   Set Log=1 in the INI, start the game and send "System/ZanZarahHD.log" along. If there is no such file, the patch
+                was not loaded; check the launch option.
+
+Do not unpack it over an installation made by the setup, everything is already in there.
+
+
+Licences / Lizenzen: System/ZanZarahHD/Licenses. Made by BockwurstWilly using generative AI.
+ZanZarah (c) 2002 Funatics Development GmbH. Unofficial fan project, no game files included.
