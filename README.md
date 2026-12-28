@@ -98,6 +98,8 @@ Game files are not part of the repository. Launcher and setup read their artwork
 - It knows three sizes up to 1024×768. The largest is replaced, the 2048 pixel limit of the Direct3D 7 runtime is raised, and the
   interface is laid out for a smaller picture and enlarged.
 - The game picks the coarsest depth buffer on offer (16 bits). It gets one with 24 bits, `DepthBuffer=0` brings the old one back.
+- Every vertex has room for a second texture coordinate, which the game fills in only where it needs one. Elsewhere it handed over
+  leftovers from memory, even invalid numbers. The memory is now cleared, `CleanVertices=0` leaves it as it was.
 - Every letter was copied from system to video memory on its own, about 0.27 ms each. The copies are now collected and
   uploaded once.
 - The best sound setting of 2002 asks DirectSound for HRTF, which Windows no longer delivers. DSOAL takes its place.

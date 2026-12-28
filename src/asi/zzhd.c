@@ -19,6 +19,7 @@
    - MaxDetails:  highest detail levels under the same condition.
    - DepthBuffer: the game takes the coarsest depth buffer on offer (16 bits); it gets the finest one (24 bits), so that
                   surfaces close behind each other do not flicker.
+   - CleanVertices: vertices no longer carry leftovers from memory in a texture coordinate the game does not fill in.
 
    Copyright 2026 BockwurstWilly - PolyForm Noncommercial License 1.0.0 */
 #define WIN32_LEAN_AND_MEAN
@@ -37,7 +38,7 @@
 typedef IDirectDrawSurface7 Surf;
 
 /* ---- settings and log ---------------------------------------------------------------------------------- */
-static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, depthfix, sound, controls, skipdialog, maxdetails; } cfg;
+static struct { int borderless, fasttext, keeprunning, fps, log, w, h, uisize, uismooth, fov, menukey, german, motion, mousefix, energyfix, edgefix, clearfix, depthfix, cleanfix, sound, controls, skipdialog, maxdetails; } cfg;
 static char g_ini[MAX_PATH]; static int g_saved;
 static FILE *g_log;
 static LARGE_INTEGER g_freq, g_start;
@@ -89,6 +90,7 @@ static void load_settings(HINSTANCE self)
     cfg.edgefix     = GetPrivateProfileIntA("Fixes", "EdgeModels", 1, ini);
     cfg.clearfix    = GetPrivateProfileIntA("Fixes", "ClearPicture", 1, ini);
     cfg.depthfix    = GetPrivateProfileIntA("Fixes", "DepthBuffer", 1, ini);
+    cfg.cleanfix    = GetPrivateProfileIntA("Fixes", "CleanVertices", 1, ini);
     { char l[8]; GetPrivateProfileStringA("Display", "Language", "", l, sizeof l, ini);
       cfg.german = l[0] ? !lstrcmpiA(l, "de") : PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN; }
     { char o[16]; GetPrivateProfileStringA("Sound", "Output", "Windows", o, sizeof o, ini);
@@ -655,6 +657,29 @@ static void patch_depth(void)
     p = find(pat, sizeof pat / sizeof *pat); lg("depth format choice %p", p);
     if (!p) return;
     VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &o); p[0] = 0xE9; *(DWORD *)(p + 1) = (DWORD)((BYTE *)hDepthFormat - (p + 5)); VirtualProtect(p, 5, o, &o);
+}
+
+/* ---- vertex data ---------------------------------------------------------------------------------------- */
+/* The game hands Direct3D vertices with two texture coordinates, but fills in the second one only for models that use it.
+   The rest is whatever was in that memory before: huge numbers, even NaN. A driver may drop such triangles (suspected cause of
+   black holes in walls on some machines; an AMD card and the software renderer draw them all). The memory comes from RwResourcesAllocateResEntry (owner, slot, size, ...), so clear it there. */
+static BYTE *(*rResEntry)(void *, void **, DWORD, DWORD, void *);
+static BYTE *hResEntry(void *owner, void **slot, DWORD size, DWORD local, void *destroy)
+{
+    BYTE *e = rResEntry(owner, slot, size, local, destroy);
+    if (e) memset(e + 0x18, 0, size);      /* behind the header */
+    return e;
+}
+static void patch_clean(void)
+{
+    static const short pat[] = { 0x57, 0x56, 0x55, 0x53, 0x8B,0x6C,0x24,0x1C, 0x8B,0x74,0x24,0x18, 0x8B,0x7C,0x24,0x14, 0x83,0xEC,0x1C, 0x8B,0x44,0x24,0x3C, 0x85,0xC0, 0x75,-1, 0x8D,0x45,0x18 };
+    BYTE *p, *c; DWORD o;
+    if (!cfg.cleanfix) return;
+    p = find(pat, sizeof pat / sizeof *pat); lg("vertex memory %p", p);
+    if (!p || !(c = (BYTE *)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE))) return;
+    memcpy(c, p, 8); c[8] = 0xE9; *(DWORD *)(c + 9) = (DWORD)(p + 8 - (c + 13)); *(BYTE **)&rResEntry = c;      /* the first five instructions, then on in the game */
+    VirtualProtect(p, 8, PAGE_EXECUTE_READWRITE, &o); p[0] = 0xE9; *(DWORD *)(p + 1) = (DWORD)((BYTE *)hResEntry - (p + 5)); VirtualProtect(p, 8, o, &o);
+    FlushInstructionCache(GetCurrentProcess(), p, 8);
 }
 
 /* ---- text batching ------------------------------------------------------------------------------------- */
@@ -1273,6 +1298,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
     patch_energy();
     patch_edge();
     patch_depth();
+    patch_clean();
     if (cfg.menukey) iat("DINPUT.dll", "DirectInputCreateEx", hDirectInputCreateEx, &rDirectInputCreateEx);
     if (cfg.keeprunning) patch_restart();
     if (cfg.sound) patch_sound();
